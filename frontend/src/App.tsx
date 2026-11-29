@@ -9,6 +9,7 @@ import GameLog from './components/GameLog';
 import Chat from './components/Chat';
 import ActionErrorToast from './components/ActionErrorToast';
 import Leaderboard from './components/Leaderboard';
+import LinkDevice from './components/LinkDevice';
 import { canRenderBoard } from './seatState';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { undoneBy } from './undo';
@@ -58,6 +59,7 @@ const App: React.FC = () => {
     const [playerName, setPlayerName] = useState(() => localStorage.getItem('kingkiller_player_name') || '');
     const [showNewGame, setShowNewGame] = useState(false);
     const [showLeaderboard, setShowLeaderboard] = useState(false);
+    const [showLinkDevice, setShowLinkDevice] = useState(false);
     const docked = useMediaQuery(DOCK_PANELS);
 
     useEffect(() => {
@@ -154,8 +156,18 @@ const App: React.FC = () => {
                 >
                     🏆 Leaderboard
                 </button>
+                <button
+                    onClick={() => setShowLinkDevice(true)}
+                    data-testid="link-device-open"
+                    className="t-micro mt-3 text-slate-400 hover:text-slate-200 font-black uppercase tracking-widest"
+                >
+                    🔗 Link a device
+                </button>
                 <AnimatePresence>
-                    {showLeaderboard && <Leaderboard onClose={() => setShowLeaderboard(false)} />}
+                    {showLeaderboard && <Leaderboard key="board" onClose={() => setShowLeaderboard(false)} />}
+                    {showLinkDevice && (
+                        <LinkDevice key="link" onClose={() => setShowLinkDevice(false)} onLinked={setPlayerName} />
+                    )}
                 </AnimatePresence>
             </div>
         );

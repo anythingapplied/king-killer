@@ -112,7 +112,12 @@ each member token to a profile (`Room::profiles`), the profile takes the
 member's latest name, and a game that reaches Won or Lost is written once to
 `game_results` / `game_result_players`. `GET /api/leaderboard` ranks players
 and teams (the same people, any seats) per table size by the lower bound of
-the 95% Wilson interval. A new device or cleared site data is a new profile.
+the 95% Wilson interval. A new device or cleared site data starts a new
+profile - unless it is linked: "Link a device" on the menu shows a one-time
+code (10 minutes, single use, only its hash stored) that, typed on the other
+device, gives that browser its own cookie for the same profile
+(`player_devices`). Its seats move over; results it earned under its old
+profile stay with that one.
 Every POST must carry `X-Requested-With: king-killer` (`frontend/src/api.ts`
 adds it) so another site can't act with a visitor's cookie. See
 `king-killer-api/src/profiles.rs`.

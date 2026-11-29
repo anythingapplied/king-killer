@@ -58,6 +58,11 @@
 //!   the member from the profile cookie (`member_token_for`); joining again
 //!   returns the seat already held. A token an older page saved is accepted
 //!   once and linked to the cookie.
+//! * 2026-11-29: Device linking. `POST /api/profile/link-code` issues a
+//!   one-time code; `POST /api/profile/link` puts another browser on that
+//!   profile (its own cookie, its seats moved over). Entering codes is
+//!   rate-limited. The light, optional sign-in the approved 4.2 deviation
+//!   allows - no passwords.
 
 mod limits;
 mod profiles;
@@ -859,6 +864,7 @@ async fn rate_limit(
     let limiter = match (req.method() == axum::http::Method::POST, path) {
         (true, "/api/game") => Some(&state.limits.create_room),
         (true, p) if p.starts_with("/api/game/") && p.ends_with("/join") => Some(&state.limits.join_room),
+        (true, "/api/profile/link") => Some(&state.limits.link_device),
         _ => None,
     };
     if let Some(limiter) = limiter
@@ -910,6 +916,8 @@ fn api_router(state: AppState) -> Router {
         .route("/api/game/{id}/push", post(set_push_subscription))
         .route("/api/push/key", get(push_key))
         .route("/api/leaderboard", get(get_leaderboard))
+        .route("/api/profile/link-code", post(create_link_code_route))
+        .route("/api/profile/link", post(redeem_link_route))
         .route("/api/ws/{id}", get(ws_handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(axum::middleware::from_fn(require_app_header))
@@ -1068,6 +1076,96 @@ async fn sync_profiles(db: &SqlitePool, room: &Room, action: &GameAction, sender
         && let Err(error) = profiles::record_result(db, &room.id, &room.game, &seat_profiles(room)).await
     {
         tracing::error!(room_id = %room.id, "could not record a finished game: {error}");
+    }
+}
+
+#[derive(Serialize, Debug)]
+struct LinkCodeResponse {
+    /// Shown to the player to type on the other device, e.g. `ABCD-EFGH`.
+    code: String,
+    expires_in_minutes: i64,
+}
+
+/// `POST /api/profile/link-code`: a one-time code for putting this browser's
+/// profile on another device. Needs a profile - a browser gets one by creating
+/// or joining a game.
+async fn create_link_code_route(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> Result<Json<LinkCodeResponse>, ApiErrorResponse> {
+    let internal = |error: sqlx::Error| {
+        tracing::error!("could not issue a link code: {error}");
+        api_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Could not make a code right now - please try again")
+    };
+    let Some(player_id) = profiles::find_profile(&state.db, &jar).await.map_err(internal)? else {
+        return Err(api_error(
+            axum::http::StatusCode::BAD_REQUEST,
+            "This device has no profile yet - create or join a game first",
+        ));
+    };
+    let code = profiles::create_link_code(&state.db, player_id).await.map_err(internal)?;
+    touch(&state.last_activity);
+    Ok(Json(LinkCodeResponse { code, expires_in_minutes: profiles::LINK_CODE_MINUTES }))
+}
+
+#[derive(Deserialize)]
+struct LinkRequest {
+    code: String,
+}
+
+#[derive(Serialize, Debug)]
+struct LinkResponse {
+    /// Whose profile this device now uses.
+    name: String,
+}
+
+/// `POST /api/profile/link`: puts this browser on the profile a link code was
+/// made for. Seats it held under its own profile move to that one, so a game
+/// it was in carries on. Results it earned under its own profile stay with
+/// that profile - they aren't merged.
+async fn redeem_link_route(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Json(payload): Json<LinkRequest>,
+) -> Result<(CookieJar, Json<LinkResponse>), ApiErrorResponse> {
+    let internal = |error: sqlx::Error| {
+        tracing::error!("could not link a device: {error}");
+        api_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Could not link this device right now - please try again")
+    };
+    let previous = profiles::find_profile(&state.db, &jar).await.map_err(internal)?;
+    let Some((player_id, jar)) = profiles::redeem_link_code(&state.db, jar, &payload.code, new_token).await.map_err(internal)? else {
+        return Err(api_error(
+            axum::http::StatusCode::BAD_REQUEST,
+            "That code didn't work. Check it, or make a new one - codes last 10 minutes and work once",
+        ));
+    };
+    if let Some(previous) = previous.filter(|&p| p != player_id) {
+        move_seats_to_profile(&state, previous, player_id).await;
+    }
+    let name = profiles::profile_name(&state.db, player_id).await.map_err(internal)?;
+    touch(&state.last_activity);
+    Ok((jar, Json(LinkResponse { name })))
+}
+
+/// Re-points every room member linked to profile `from` at profile `to`, and
+/// saves the rooms that changed.
+async fn move_seats_to_profile(state: &AppState, from: i64, to: i64) {
+    let changed: Vec<Room> = {
+        let mut rooms = state.rooms.write().unwrap();
+        rooms
+            .values_mut()
+            .filter_map(|room| {
+                let mut moved = false;
+                for profile in room.profiles.values_mut().filter(|p| **p == from) {
+                    *profile = to;
+                    moved = true;
+                }
+                moved.then(|| room.clone())
+            })
+            .collect()
+    };
+    for room in &changed {
+        persist_room(&state.db, room).await;
     }
 }
 
@@ -4345,5 +4443,142 @@ mod tests {
 
         let mut cookie_only = connect_with_cookie(addr, &created.id, &cookie).await;
         assert_eq!(recv(&mut cookie_only).await["payload"]["you"], 0, "the cookie now holds the seat");
+    }
+
+    // ---- Linking another device with a one-time code ----
+
+    fn post_empty_with_cookie(uri: &str, cookie: Option<&str>) -> Request<Body> {
+        let mut req = post_json(uri, "{}");
+        if let Some(cookie) = cookie {
+            req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        }
+        req
+    }
+
+    async fn link_code(state: &AppState, cookie: &str) -> String {
+        let (status, _, body) = http_with_cookie(state, post_empty_with_cookie("/api/profile/link-code", Some(cookie))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["expires_in_minutes"], 10);
+        body["code"].as_str().unwrap().to_string()
+    }
+
+    async fn redeem(state: &AppState, code: &str, cookie: Option<&str>) -> (StatusCode, Option<String>, serde_json::Value) {
+        let mut req = post_json("/api/profile/link", &serde_json::json!({ "code": code }).to_string());
+        if let Some(cookie) = cookie {
+            req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        }
+        http_with_cookie(state, req).await
+    }
+
+    #[test]
+    fn link_codes_are_readable_and_forgiving_to_type() {
+        let code = profiles::new_link_code();
+        assert_eq!(code.len(), 9);
+        assert_eq!(&code[4..5], "-");
+        assert!(code.chars().all(|c| c == '-' || "ABCDEFGHJKMNPQRSTUVWXYZ23456789".contains(c)), "{code}");
+        let canonical = profiles::normalize_link_code(&code).unwrap();
+        assert_eq!(profiles::normalize_link_code(&code.to_lowercase()), Some(canonical.clone()));
+        assert_eq!(profiles::normalize_link_code(&format!(" {} ", canonical.replace("", " "))), Some(canonical.clone()));
+        assert_eq!(profiles::normalize_link_code("ABCD-EFG"), None, "too short");
+        assert_eq!(profiles::normalize_link_code("ABCD-EFG0"), None, "0 is never in a code");
+    }
+
+    #[tokio::test]
+    async fn http_a_code_puts_a_second_device_on_the_same_profile_and_seat() {
+        let state = test_state().await;
+        let (_, phone, created) =
+            http_with_cookie(&state, post_json("/api/game", r#"{"num_players":2,"player_name":"Alice"}"#)).await;
+        let phone = phone.unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+
+        let code = link_code(&state, &phone).await;
+        let (status, laptop, body) = redeem(&state, &code.to_lowercase(), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["name"], "Alice", "the laptop is told whose profile it now uses");
+        let laptop = laptop.expect("the laptop gets a cookie of its own");
+        assert_ne!(laptop, phone, "each device has its own secret");
+
+        // The laptop now holds Alice's seat.
+        let mut get = Request::get(format!("/api/game/{id}")).body(Body::empty()).unwrap();
+        get.headers_mut().insert("cookie", laptop.parse().unwrap());
+        let (_, room) = http(&state, get).await;
+        assert_eq!(room["you"], 0);
+        // And the phone still does.
+        let mut get = Request::get(format!("/api/game/{id}")).body(Body::empty()).unwrap();
+        get.headers_mut().insert("cookie", phone.parse().unwrap());
+        assert_eq!(http(&state, get).await.1["you"], 0);
+        // Only a hash of the laptop's secret is stored.
+        let (hash,): (String,) = sqlx::query_as("SELECT secret_hash FROM player_devices").fetch_one(&state.db).await.unwrap();
+        assert!(!laptop.contains(&hash));
+    }
+
+    #[tokio::test]
+    async fn http_a_code_works_once_and_a_new_one_replaces_the_old() {
+        let state = test_state().await;
+        let (_, phone, _) = http_with_cookie(&state, post_json("/api/game", r#"{"num_players":1}"#)).await;
+        let phone = phone.unwrap();
+
+        let first = link_code(&state, &phone).await;
+        let second = link_code(&state, &phone).await;
+        assert_eq!(redeem(&state, &first, None).await.0, StatusCode::BAD_REQUEST, "replaced by the second");
+        assert_eq!(redeem(&state, &second, None).await.0, StatusCode::OK);
+        let (status, cookie, body) = redeem(&state, &second, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "used up");
+        assert!(cookie.is_none(), "a failed code sets no cookie");
+        assert!(body["message"].as_str().unwrap().contains("10 minutes"));
+    }
+
+    #[tokio::test]
+    async fn http_an_expired_or_made_up_code_is_refused() {
+        let state = test_state().await;
+        let (_, phone, _) = http_with_cookie(&state, post_json("/api/game", r#"{"num_players":1}"#)).await;
+        let code = link_code(&state, &phone.unwrap()).await;
+        sqlx::query("UPDATE link_codes SET expires_at = datetime('now', '-1 minute')").execute(&state.db).await.unwrap();
+        assert_eq!(redeem(&state, &code, None).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(redeem(&state, "AAAA-AAAA", None).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(redeem(&state, "not a code", None).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn http_a_device_with_no_profile_cannot_make_a_code() {
+        let state = test_state().await;
+        let (status, _, body) = http_with_cookie(&state, post_empty_with_cookie("/api/profile/link-code", None)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["message"].as_str().unwrap().contains("create or join a game first"));
+    }
+
+    #[tokio::test]
+    async fn http_linking_moves_the_devices_own_seats_to_the_profile() {
+        // The laptop was already playing in a room under its own profile;
+        // after linking it keeps that seat, now under Alice's profile.
+        let state = test_state().await;
+        let (_, phone, _) = http_with_cookie(&state, post_json("/api/game", r#"{"num_players":1,"player_name":"Alice"}"#)).await;
+        let (_, laptop, laptops_game) =
+            http_with_cookie(&state, post_json("/api/game", r#"{"num_players":1,"player_name":"Laptop"}"#)).await;
+        let laptop_room = laptops_game["id"].as_str().unwrap().to_string();
+
+        let code = link_code(&state, &phone.unwrap()).await;
+        let (status, new_laptop, _) = redeem(&state, &code, laptop.as_deref()).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let mut get = Request::get(format!("/api/game/{laptop_room}")).body(Body::empty()).unwrap();
+        get.headers_mut().insert("cookie", new_laptop.unwrap().parse().unwrap());
+        assert_eq!(http(&state, get).await.1["you"], 0, "the laptop still holds its seat");
+        let alice: (i64,) = sqlx::query_as("SELECT id FROM players WHERE name = 'Alice'").fetch_one(&state.db).await.unwrap();
+        assert!(state.rooms.read().unwrap()[&laptop_room].profiles.values().all(|&p| p == alice.0), "now Alice's");
+    }
+
+    #[tokio::test]
+    async fn entering_codes_is_rate_limited() {
+        let state = test_state().await;
+        let guess = || {
+            let mut req = post_json("/api/profile/link", r#"{"code":"AAAA-AAAA"}"#);
+            req.headers_mut().insert("fly-client-ip", "203.0.113.50".parse().unwrap());
+            req
+        };
+        for _ in 0..10 {
+            assert_eq!(raw(api_router(state.clone()), guess()).await.status(), StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(raw(api_router(state.clone()), guess()).await.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }

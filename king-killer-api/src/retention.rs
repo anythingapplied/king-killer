@@ -7,6 +7,8 @@
 //! | Action history (`game_history`) | `created_at`, and with its room |
 //! | Finished games (`game_results`, `game_result_players`) | `finished_at` |
 //! | Player profiles (`players`: name, cookie hash) | `last_seen_at` (else `created_at`), once no kept result needs them |
+//! | Linked devices (`player_devices`) | with their profile |
+//! | Link codes (`link_codes`) | as soon as they expire (10 minutes) |
 //!
 //! The sweep runs when the server starts - which is often, since it sleeps
 //! when idle - and once a day while it stays up. It only deletes what is past
@@ -19,6 +21,8 @@
 //!
 //! * 2026-11-28: Created. Three years, as decided by Luke Alfuth on
 //!   2026-11-27; before this nothing was ever deleted.
+//! * 2026-11-29: Also clears linked devices of removed profiles and expired
+//!   link codes.
 
 use std::time::Duration;
 
@@ -83,6 +87,14 @@ pub async fn sweep(db: &SqlitePool, now: &str) -> Result<Swept, sqlx::Error> {
     .execute(&mut *tx)
     .await?
     .rows_affected();
+
+    // Devices linked to a removed profile go with it; link codes live only
+    // minutes, so any expired one is simply cleared.
+    sqlx::query("DELETE FROM player_devices WHERE player_id NOT IN (SELECT id FROM players)").execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM link_codes WHERE expires_at < datetime(?1) OR player_id NOT IN (SELECT id FROM players)")
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
 
     tx.commit().await?;
     Ok(Swept { rooms, history, results, players })
@@ -165,6 +177,19 @@ mod tests {
         seed(&db).await;
         sweep(&db, NOW).await.unwrap();
         assert_eq!(sweep(&db, NOW).await.unwrap(), Swept::default());
+    }
+
+    #[tokio::test]
+    async fn linked_devices_go_with_their_profile_and_expired_codes_go_at_once() {
+        let db = db().await;
+        seed(&db).await;
+        exec(&db, "INSERT INTO player_devices (secret_hash, player_id) VALUES ('d1', 1), ('d3', 3)").await;
+        exec(&db, "INSERT INTO link_codes (code_hash, player_id, expires_at) VALUES \
+                   ('old', 3, '2026-11-28 11:00:00'), ('live', 3, '2026-11-28 12:05:00')").await;
+        sweep(&db, NOW).await.unwrap();
+        // Player 1 (Quiet) was removed, so its device goes; Active's stays.
+        assert_eq!(ids(&db, "SELECT secret_hash FROM player_devices").await, ["d3"]);
+        assert_eq!(ids(&db, "SELECT code_hash FROM link_codes").await, ["live"]);
     }
 
     #[tokio::test]
