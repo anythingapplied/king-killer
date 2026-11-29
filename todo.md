@@ -15,14 +15,6 @@ open are now closed, and a couple that read as closed turned out to be partial.
       other device attaches it to the same profile. No passwords (ruled out:
       hashing, lockouts, resets and reuse make them the opposite of simple),
       no e-mail, no outside account.
-- [ ] **Take seat tokens out of the browser** (Standards 4.2; the web
-      checker's two `TokenInStorage` errors). Recommended, awaiting OK: the
-      server finds a player's seat from their `HttpOnly` profile cookie, so the
-      page holds no secret at all, rather than one cookie per room (which
-      would pile up a cookie for every game joined). Existing players move
-      over on their next connection.
-- [ ] **How to reach Dan** about a suspected leak (Standards 4.15): add it to
-      the README's "Security and data" section.
 - [ ] **Android app** - backburnered (2026-11-27). Options when it comes
       back: the website wrapped for the Play Store (Trusted Web Activity), or a
       Capacitor app; and whose Play Store account publishes it.
@@ -254,6 +246,15 @@ open are now closed, and a couple that read as closed turned out to be partial.
       HUD's rows go side by side and the hand and footer tighten. Now 206-251px
       at 1280x720 and 89-99px sideways on a phone, never below a hand card;
       tall screens are unchanged. `enemy-size.spec.ts` guards it.
+- [x] **Seat tokens never reach the page** (Standards 4.2, 2026-11-29).
+      They were returned by create/join and kept in `localStorage`, where any
+      script on the page could read them. Now the server finds each player's
+      seat from the `HttpOnly` profile cookie - on the socket, when a page
+      reopens a game (`you` in `GET /api/game/{id}`), on join (joining again
+      returns the seat already held) and for push subscriptions. A token an
+      older page saved is used once, linked to the cookie, then deleted. The
+      web checker is clean. Dan (anythingjewish@gmail.com) is in the README
+      as the incident contact.
 - [x] **Data is kept for 3 years after last use** (Standards 4.7, decided
       2026-11-27). Rooms (with chat, names and push subscriptions), history,
       finished games and profiles past it are removed at startup and daily
