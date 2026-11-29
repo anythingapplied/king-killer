@@ -2,10 +2,10 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests',
-  // Every test boots its own API on :3000 (see tests/fixtures.ts) - the
-  // frontend derives the API address from its own hostname, so the port can't
-  // vary per test. One test at a time is the price of each getting a fresh
-  // server and database.
+  // Every test boots its own API on :3000 (see tests/fixtures.ts) - Vite
+  // forwards /api to that port (vite.config.ts), so it can't vary per test.
+  // One test at a time is the price of each getting a fresh server and
+  // database.
   fullyParallel: false,
   workers: 1,
   forbidOnly: !!process.env.CI,
