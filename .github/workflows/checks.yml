@@ -7,7 +7,8 @@
 # Dependabot proposes updates to them like any other dependency.
 #
 # Changes:
-# - 2026-11-29: Created.
+# - 2026-11-29: Created. Runners pinned to ubuntu-24.04 after the first run:
+#   ubuntu-latest is 26.04, where Playwright 1.58 has no Chromium.
 
 name: checks
 
@@ -24,6 +25,9 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 
+# Runner images are pinned like everything else: ubuntu-latest moved to 26.04,
+# where the pinned Playwright can't install Chromium. Move all three jobs
+# together, alongside a Playwright upgrade.
 env:
   CARGO_TERM_COLOR: always
   # The Node version the Dockerfile builds the page with.
@@ -32,7 +36,7 @@ env:
 jobs:
   rust:
     name: Rust - test, clippy, audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,7 +56,7 @@ jobs:
 
   web:
     name: Web client - build, lint, unit tests, audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
@@ -75,7 +79,7 @@ jobs:
 
   e2e:
     name: Browser tests (Playwright)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
