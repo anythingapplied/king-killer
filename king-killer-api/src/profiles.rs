@@ -32,6 +32,9 @@
 //!
 //! * 2026-11-27: Created, for the leaderboard: profiles, recorded results,
 //!   and Wilson-ranked standings per player count, for players and teams.
+//! * 2026-11-29: Device linking: one-time link codes and extra browsers per
+//!   profile (`player_devices`), so a player keeps their profile on another
+//!   device without a password.
 //! * 2026-11-28: Profiles record when they were last used (`last_seen_at`),
 //!   for the 3-year retention sweep (`retention.rs`), and a result skips a
 //!   profile the sweep has removed.
@@ -77,11 +80,107 @@ fn profile_cookie(secret: String) -> Cookie<'static> {
 /// The profile this request's cookie names, if it names a known one.
 pub async fn find_profile(db: &SqlitePool, jar: &CookieJar) -> Result<Option<i64>, sqlx::Error> {
     let Some(cookie) = jar.get(PROFILE_COOKIE) else { return Ok(None) };
-    let row: Option<(i64,)> = sqlx::query_as("SELECT id FROM players WHERE secret_hash = ?1")
-        .bind(hash_secret(cookie.value()))
-        .fetch_optional(db)
-        .await?;
+    // The browser that created the profile, or one linked to it later.
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT id FROM players WHERE secret_hash = ?1 \
+         UNION ALL SELECT player_id FROM player_devices WHERE secret_hash = ?1 LIMIT 1",
+    )
+    .bind(hash_secret(cookie.value()))
+    .fetch_optional(db)
+    .await?;
     Ok(row.map(|(id,)| id))
+}
+
+// ---- Linking another device ----
+
+/// How long a link code works.
+pub const LINK_CODE_MINUTES: i64 = 10;
+
+/// Letters and digits that can't be misread for one another (no 0/O, 1/I/L).
+const LINK_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const LINK_CODE_LEN: usize = 8;
+
+/// A fresh link code, shown as `ABCD-EFGH`. 31^8 (about 8.5 x 10^11)
+/// possibilities, live for 10 minutes and rate-limited per client when
+/// entered, so guessing one is hopeless.
+pub fn new_link_code() -> String {
+    use rand::RngExt;
+    let mut rng = rand::rng();
+    let raw: String = (0..LINK_CODE_LEN)
+        .map(|_| LINK_CODE_ALPHABET[rng.random_range(0..LINK_CODE_ALPHABET.len())] as char)
+        .collect();
+    format!("{}-{}", &raw[..4], &raw[4..])
+}
+
+/// A code as typed - any case, with or without the dash or spaces - in the
+/// form it was hashed in. `None` if it can't be a code at all.
+pub fn normalize_link_code(typed: &str) -> Option<String> {
+    let code: String = typed.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+    (code.len() == LINK_CODE_LEN && code.bytes().all(|b| LINK_CODE_ALPHABET.contains(&b))).then_some(code)
+}
+
+/// Issues a link code for `player_id`, replacing any it still had. Only the
+/// code's hash is stored; the code itself goes back to the player once.
+pub async fn create_link_code(db: &SqlitePool, player_id: i64) -> Result<String, sqlx::Error> {
+    let code = new_link_code();
+    let stored = normalize_link_code(&code).unwrap_or_default();
+    let mut tx = db.begin().await?;
+    sqlx::query("DELETE FROM link_codes WHERE player_id = ?1 OR expires_at < CURRENT_TIMESTAMP")
+        .bind(player_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO link_codes (code_hash, player_id, expires_at) VALUES (?1, ?2, datetime('now', ?3))")
+        .bind(hash_secret(&stored))
+        .bind(player_id)
+        .bind(format!("+{LINK_CODE_MINUTES} minutes"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(code)
+}
+
+/// Redeems a link code: the code is used up, and this browser gets a new
+/// cookie secret of its own for the code's profile. Returns that profile's id
+/// and the jar carrying the cookie, or `None` for a code that is wrong, used
+/// or expired (all the same to the caller - nothing to say which).
+pub async fn redeem_link_code(
+    db: &SqlitePool,
+    jar: CookieJar,
+    typed: &str,
+    new_secret: impl FnOnce() -> String,
+) -> Result<Option<(i64, CookieJar)>, sqlx::Error> {
+    let Some(code) = normalize_link_code(typed) else { return Ok(None) };
+    let mut tx = db.begin().await?;
+    // Single use: the DELETE is the check, so two devices racing with the
+    // same code can't both win.
+    let found: Option<(i64,)> = sqlx::query_as(
+        "DELETE FROM link_codes WHERE code_hash = ?1 AND expires_at >= CURRENT_TIMESTAMP RETURNING player_id",
+    )
+    .bind(hash_secret(&code))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((player_id,)) = found else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let secret = new_secret();
+    sqlx::query("INSERT INTO player_devices (secret_hash, player_id) VALUES (?1, ?2)")
+        .bind(hash_secret(&secret))
+        .bind(player_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE players SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ?1")
+        .bind(player_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some((player_id, jar.add(profile_cookie(secret)))))
+}
+
+/// A profile's current name, for telling a newly linked device whose it is.
+pub async fn profile_name(db: &SqlitePool, player_id: i64) -> Result<String, sqlx::Error> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT name FROM players WHERE id = ?1").bind(player_id).fetch_optional(db).await?;
+    Ok(row.map(|(name,)| display_name(&name)).unwrap_or_else(|| UNNAMED.to_string()))
 }
 
 /// The profile behind this request, creating it (and its cookie) when the

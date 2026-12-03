@@ -11,6 +11,8 @@
 //! # Changes
 //!
 //! * 2026-11-27: Created.
+//! * 2026-11-29: A limit on entering device link codes, so codes can't be
+//!   guessed.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -60,6 +62,8 @@ impl RateLimiter {
 pub struct Limits {
     pub create_room: RateLimiter,
     pub join_room: RateLimiter,
+    /// Entering a device link code: low, since each try is a guess at a code.
+    pub link_device: RateLimiter,
 }
 
 impl Default for Limits {
@@ -69,6 +73,7 @@ impl Default for Limits {
         Limits {
             create_room: RateLimiter::new(10, Duration::from_secs(60)),
             join_room: RateLimiter::new(30, Duration::from_secs(60)),
+            link_device: RateLimiter::new(10, Duration::from_secs(60)),
         }
     }
 }

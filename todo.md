@@ -8,13 +8,6 @@ open are now closed, and a couple that read as closed turned out to be partial.
 
 ### Gameplay / UX
 
-- [ ] **A light, optional way to keep your profile on another device.**
-      Anonymous play is an approved deviation (README); any sign-in must stay
-      optional and simple. Proposed, awaiting OK: a "link another device"
-      button shows a short one-time code (about 10 minutes); typing it on the
-      other device attaches it to the same profile. No passwords (ruled out:
-      hashing, lockouts, resets and reuse make them the opposite of simple),
-      no e-mail, no outside account.
 - [ ] **Android app** - backburnered (2026-11-27). Options when it comes
       back: the website wrapped for the Play Store (Trusted Web Activity), or a
       Capacitor app; and whose Play Store account publishes it.
@@ -246,6 +239,14 @@ open are now closed, and a couple that read as closed turned out to be partial.
       HUD's rows go side by side and the hand and footer tighten. Now 206-251px
       at 1280x720 and 89-99px sideways on a phone, never below a hand card;
       tall screens are unchanged. `enemy-size.spec.ts` guards it.
+- [x] **Link a device with a one-time code** (2026-11-29). The light,
+      optional sign-in the approved 4.2 deviation allows: "Link a device" on
+      the menu shows an 8-character code (10 minutes, single use, only its
+      hash stored); typed on another device - any case, dash optional - it
+      gives that browser its own cookie for the same profile, and moves its
+      seats over. No passwords (ruled out: hashing, lockouts, resets and reuse
+      make them the opposite of simple), no e-mail, no outside account.
+      Entering codes is rate-limited; expired codes are swept.
 - [x] **Seat tokens never reach the page** (Standards 4.2, 2026-11-29).
       They were returned by create/join and kept in `localStorage`, where any
       script on the page could read them. Now the server finds each player's
