@@ -63,6 +63,12 @@
 //!   profile (its own cookie, its seats moved over). Entering codes is
 //!   rate-limited. The light, optional sign-in the approved 4.2 deviation
 //!   allows - no passwords.
+//! * 2026-12-02: A new deal shuffles the seats (who plays is unchanged:
+//!   host, connected, newest) and draws the starter from a bag - a random
+//!   seated player who hasn't started this round, refilled once everyone has,
+//!   never the person who just went. Replaces the fixed order and strict
+//!   rotation, which made every game look alike. Both draws come from the
+//!   deal's seed (`SEATING_SALT`); `Room::started` holds the bag.
 
 mod limits;
 mod profiles;
@@ -77,7 +83,7 @@ use axum::{
     Json, Router,
 };
 use tower_http::services::{ServeDir, ServeFile};
-use king_killer_core::{Card, GameState, GameStatus, Rank};
+use king_killer_core::{Card, GameRng, GameState, GameStatus, Rank};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::collections::{HashMap, HashSet};
@@ -224,15 +230,19 @@ struct Room {
     /// reconnect, which they do on their own.
     #[serde(skip)]
     live: HashMap<String, usize>,
-    /// The seat that went first in the current game, so the next deal can
-    /// start with the seat after it. Kept pointing at the same person when
-    /// `reassign_seats` moves seats. `current_player_index` can't stand in for
-    /// this - by the time the host deals again it's whoever's turn it happens
-    /// to be, which made the rotation look random. `None` for rooms saved
-    /// before this existed; their next deal keeps `GameState::new`'s random
-    /// pick and the rotation starts from there.
+    /// The seat that went first in the current game. The next deal adds that
+    /// person to `started` before seats move. `current_player_index` can't
+    /// stand in for this - by the time the host deals again it's whoever's
+    /// turn it happens to be. `None` for rooms saved before this existed.
     #[serde(default)]
     last_starter: Option<usize>,
+    /// Member tokens of everyone who has gone first this round - the "bag" in
+    /// `pick_starter`. A new deal draws its starter at random from the seated
+    /// players not in here, and empties it once everyone seated has had a
+    /// turn. Tokens, not seats, because seats are shuffled every deal. Never
+    /// sent to clients. `#[serde(default)]`: older rooms start a fresh round.
+    #[serde(default)]
+    started: Vec<String>,
     /// Web Push subscriptions by member token - the token, not the seat, is
     /// the person, so a subscription survives seat reshuffles. Persisted
     /// (the server scales to zero between turns) but never sent to clients:
@@ -399,36 +409,48 @@ fn snapshot(room: &Room) -> RoomSnapshot {
     }
 }
 
-/// Deals a brand-new game with `num_players`, seeding each seat's name from the
-/// room roster so returning players keep their identity across restarts.
-/// Members seated past the new player count automatically become spectators.
-/// Reassigns seats so a new deal seats the host plus the most recent arrivals.
+/// Mixed into a deal's seed to give the seating its own random stream, so
+/// shuffling seats never disturbs the deck order the seed already fixed.
+/// Any value works; changing it only changes future seatings.
+const SEATING_SALT: u64 = 0x5EA7_ED00_C0FF_EE01;
+
+/// Reseats the room for a new deal of `player_count` seats.
 ///
-/// A re-deal can have fewer seats than the room has people, and the old
-/// behaviour just kept whoever happened to hold seats `0..player_count` -
-/// so someone who joined early and had been spectating for hours stayed in,
-/// while the person who arrived to play sat out.
+/// Who plays: the host, then whoever is connected right now, then the newest
+/// arrivals. A re-deal can have fewer seats than the room has people, and the
+/// old behaviour just kept whoever happened to hold seats `0..player_count` -
+/// so someone who had been spectating for hours stayed in, while the person
+/// who arrived to play sat out.
+///
+/// Where they sit: shuffled with `rng`, so the turn order changes every deal
+/// instead of being the same table every game. Spectators follow in the same
+/// priority order, from `player_count` up.
 ///
 /// Seats move, members don't: identity lives on the token, so a player keeps
 /// their seat *token* and simply learns their new seat number from
 /// `RoomSnapshot::you`.
-fn reassign_seats(room: &mut Room, player_count: usize) {
+fn reassign_seats(room: &mut Room, player_count: usize, rng: &mut GameRng) {
     let mut order: Vec<usize> = (0..room.members.len()).collect();
     order.sort_by_key(|&i| {
         let m = &room.members[i];
-        // Host first, then whoever is connected right now, then newest arrival
-        // first. Recency alone let a member who had left - often a stale seat
-        // from an earlier join on another device - outrank someone at the
-        // table, who was then benched to watch. `!` puts true at 0; Reverse
-        // makes a higher joined_seq sort earlier.
+        // Recency alone let a member who had left - often a stale seat from
+        // an earlier join on another device - outrank someone at the table.
+        // `!` puts true at 0; Reverse makes a higher joined_seq sort earlier.
         (!m.host, !room.is_live(m), std::cmp::Reverse(m.joined_seq))
     });
+
+    // Player seats in a random order; the first members in `order` take them.
+    // Shuffling all of them, not just the filled ones, also moves which seats
+    // are left empty for latecomers.
+    let mut player_seats: Vec<usize> = (0..player_count).collect();
+    rng.shuffle(&mut player_seats);
 
     // Old seat -> new seat, built before anything moves.
     let mut moved: HashMap<usize, usize> = HashMap::new();
     for (position, &member_index) in order.iter().enumerate() {
-        moved.insert(room.members[member_index].seat, position);
-        room.members[member_index].seat = position;
+        let new_seat = player_seats.get(position).copied().unwrap_or(position);
+        moved.insert(room.members[member_index].seat, new_seat);
+        room.members[member_index].seat = new_seat;
     }
 
     // Chat outlives a deal, and every message records the seat that sent it.
@@ -442,58 +464,72 @@ fn reassign_seats(room: &mut Room, player_count: usize) {
             message.seat = new_seat;
         }
     }
-
-    // Same for who went first: the rotation continues from that *person*, not
-    // from whoever inherited their old seat number. A seat nobody held has no
-    // mapping; its number is kept, which the rotation's modulo keeps in range.
-    if let Some(starter) = room.last_starter {
-        if let Some(&new_seat) = moved.get(&starter) {
-            room.last_starter = Some(new_seat);
-        }
-    }
-
-    let _ = player_count; // seats above it are spectators by definition
 }
 
-fn deal_new_game(room: &mut Room, num_players: u32) {
-    let player_count = num_players.clamp(1, 4) as usize;
-    reassign_seats(room, player_count);
-    let names: Vec<String> = (0..player_count)
-        .map(|i| {
-            room.members
-                .iter()
-                .find(|m| m.seat == i)
-                .map(|m| m.name.clone())
-                .unwrap_or_default()
-        })
-        .collect();
+/// Puts whoever went first in the game being replaced into `started`, and
+/// returns their token. Runs before seats move, while `last_starter` still
+/// names their seat. A legacy member with no token can't be tracked and is
+/// skipped.
+fn credit_last_starter(room: &mut Room) -> Option<String> {
+    let seat = room.last_starter?;
+    let token = room.members.iter().find(|m| m.seat == seat && !m.token.is_empty())?.token.clone();
+    room.started.retain(|t| t != &token);
+    room.started.push(token.clone());
+    Some(token)
+}
 
-    // GameState::new() picks a random starting player every time, which
-    // sends the same seat first often enough to read as favoritism (usually
-    // seat 0 - the host - since that is the seat people notice). A new deal
-    // instead rotates from whoever went first last game, so it visibly
-    // advances around the table.
-    //
-    // Solo has no rotation (there's only one seat). The modulo below is
-    // enough on its own if the table shrank past the previous starter's
-    // seat - no explicit fallback needed, since "next seat after N" is
-    // always in range for whatever the new player_count is.
-    //
-    // The previous starter is `last_starter` (already moved to its new seat
-    // by reassign_seats above), NOT `room.game.current_player_index`: that is
-    // whoever's turn it was when the host dealt again, so rotating from it
-    // made the next starter effectively random.
-    let mut game = GameState::new(num_players.clamp(1, 4));
-    if player_count > 1 {
-        if let Some(previous_starter) = room.last_starter {
-            game.current_player_index = (previous_starter + 1) % player_count;
+/// Draws who goes first from a bag: a random seated player who hasn't
+/// started yet this round. Once everyone seated has started, the bag refills
+/// and a new round begins - without the person who just went, so nobody
+/// starts twice in a row. Random every deal, yet nobody starts twice before
+/// everyone has started once.
+///
+/// Only seats with someone in them are drawn: an empty seat waits for a
+/// joiner, and starting the game on it would stall the table. `None` when no
+/// seat is filled, and the caller keeps `GameState::new`'s pick.
+fn pick_starter(room: &mut Room, player_count: usize, previous: Option<&str>, rng: &mut GameRng) -> Option<usize> {
+    let mut seated: Vec<(usize, String)> = room
+        .members
+        .iter()
+        .filter(|m| m.seat < player_count)
+        .map(|m| (m.seat, m.token.clone()))
+        .collect();
+    // Sorted so the same seed always draws the same seat.
+    seated.sort();
+
+    // A member with no token (a legacy seat) can't be tracked, so is always in.
+    let not_started = |(_, token): &&(usize, String)| token.is_empty() || !room.started.contains(token);
+    let mut eligible: Vec<usize> = seated.iter().filter(not_started).map(|(seat, _)| *seat).collect();
+    if eligible.is_empty() {
+        room.started.clear();
+        eligible = seated.iter().filter(|(_, token)| Some(token.as_str()) != previous).map(|(seat, _)| *seat).collect();
+        if eligible.is_empty() {
+            // Solo, or only the previous starter is seated.
+            eligible = seated.iter().map(|(seat, _)| *seat).collect();
         }
     }
+    eligible.get(rng.pick(eligible.len())?).copied()
+}
+
+/// Deals a brand-new game with `num_players`, seeding each seat's name from the
+/// room roster so returning players keep their identity across restarts.
+/// Members seated past the new player count automatically become spectators.
+fn deal_new_game(room: &mut Room, num_players: u32) {
+    let player_count = num_players.clamp(1, 4) as usize;
+    let mut game = GameState::new(player_count as u32);
+    // Seating and the starter come from the deal's own seed, so a deal is
+    // reproducible from it end to end, like everything else in the game.
+    let mut seating = GameRng::new(game.seed ^ SEATING_SALT);
+
+    let previous = credit_last_starter(room);
+    reassign_seats(room, player_count, &mut seating);
+    if let Some(starter) = pick_starter(room, player_count, previous.as_deref(), &mut seating) {
+        game.current_player_index = starter;
+    }
     room.last_starter = Some(game.current_player_index);
-    for (i, name) in names.into_iter().enumerate() {
-        if let Some(p) = game.players.get_mut(i) {
-            p.name = name;
-        }
+
+    for (i, player) in game.players.iter_mut().enumerate() {
+        player.name = room.members.iter().find(|m| m.seat == i).map(|m| m.name.clone()).unwrap_or_default();
     }
     room.game = game;
     // Nothing from the old deal can be undone into the new one.
@@ -753,6 +789,7 @@ async fn load_rooms(db: &SqlitePool) -> HashMap<String, Room> {
                     chat: Vec::new(),
                     live: HashMap::new(),
                     last_starter: None,
+                    started: Vec::new(),
                     push_subs: HashMap::new(),
                     undo: Vec::new(),
                     profiles: HashMap::new(),
@@ -1374,6 +1411,7 @@ async fn create_game(
         chat: Vec::new(),
         live: HashMap::new(),
         last_starter: Some(starter),
+        started: Vec::new(),
         push_subs: HashMap::new(),
         undo: Vec::new(),
         profiles: HashMap::new(),
@@ -2035,6 +2073,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2114,6 +2153,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2144,6 +2184,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2165,10 +2206,10 @@ mod tests {
         assert!(room.game.players.iter().all(|p| p.name != "Carol"));
     }
 
-    #[tokio::test]
-    async fn deal_new_game_keeps_names_and_moves_extra_members_to_watch() {
-        let mut room = Room {
-            id: "RESTART".to_string(),
+    /// Host, Bob and Carol, in seats 0-2, nobody started yet.
+    fn table_of_three(last_starter: Option<usize>) -> Room {
+        Room {
+            id: "SHUFFLE".to_string(),
             members: vec![
                 Member { seat: 0, name: "Host".to_string(), host: true, token: "tok0".to_string(), joined_seq: 0 },
                 Member { seat: 1, name: "Bob".to_string(), host: false, token: "tok1".to_string(), joined_seq: 1 },
@@ -2177,94 +2218,131 @@ mod tests {
             game: GameState::new(3),
             chat: Vec::new(),
             live: HashMap::new(),
-            last_starter: None,
-            push_subs: HashMap::new(),
-            undo: Vec::new(),
-            profiles: HashMap::new(),
-        };
-
-        // Shrink to two players. Seats are reassigned by host-then-recency, so
-        // Carol (the latest arrival) plays and Bob moves to a spectator seat -
-        // this test previously asserted the opposite, back when a re-deal just
-        // kept whoever happened to hold the low seats.
-        deal_new_game(&mut room, 2);
-        assert_eq!(room.game.players.len(), 2);
-        assert_eq!(room.game.players[0].name, "Host");
-        assert_eq!(room.game.players[1].name, "Carol");
-        // Nobody is dropped from the roster; the displaced member watches.
-        assert!(room.members.iter().any(|m| m.seat == 2 && m.name == "Bob"));
-        assert_eq!(room.members.len(), 3);
-    }
-
-    /// Host, Bob, Carol in seats 0-2. joined_seq is newest-first in seat
-    /// order, so reassign_seats (host, then newest) leaves every seat where it
-    /// is and the rotation can be read straight off the seat numbers.
-    fn rotation_room(last_starter: Option<usize>) -> Room {
-        Room {
-            id: "ROTATE".to_string(),
-            members: vec![
-                Member { seat: 0, name: "Host".to_string(), host: true, token: "tok0".to_string(), joined_seq: 0 },
-                Member { seat: 1, name: "Bob".to_string(), host: false, token: "tok1".to_string(), joined_seq: 2 },
-                Member { seat: 2, name: "Carol".to_string(), host: false, token: "tok2".to_string(), joined_seq: 1 },
-            ],
-            game: GameState::new(3),
-            chat: Vec::new(),
-            live: HashMap::new(),
             last_starter,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
         }
     }
 
-    #[tokio::test]
-    async fn a_new_deal_starts_with_the_player_after_whoever_went_first_last_time() {
-        let mut room = rotation_room(Some(1)); // Bob went first last game
-        // The reported bug: the host deals again mid-game, on Carol's turn.
-        // Rotating from *whose turn it is* would pick (2 + 1) % 3 = the host.
-        room.game.current_player_index = 2;
+    fn name_at(room: &Room, seat: usize) -> String {
+        room.members.iter().find(|m| m.seat == seat).map(|m| m.name.clone()).unwrap_or_default()
+    }
 
-        deal_new_game(&mut room, 3);
-        assert_eq!(room.game.current_player_index, 2, "Carol follows Bob, whoever's turn it was");
-        assert_eq!(room.last_starter, Some(2));
-
-        // Mid-game again, this time on the host's turn: still rotates from Carol.
-        room.game.current_player_index = 0;
-        deal_new_game(&mut room, 3);
-        assert_eq!(room.game.current_player_index, 0, "wraps back to the host");
-
-        deal_new_game(&mut room, 3);
-        assert_eq!(room.game.current_player_index, 1, "and on around the table");
+    fn starter_name(room: &Room) -> String {
+        name_at(room, room.game.current_player_index)
     }
 
     #[tokio::test]
-    async fn the_rotation_follows_the_starter_when_seats_move() {
-        // Bob started from seat 1, but a new arrival reorders the table on the
-        // re-deal (host, then newest): Dana takes seat 1 and Bob moves down.
-        // The next starter is whoever now sits after *Bob*, not after seat 1.
-        let mut room = rotation_room(Some(1));
-        room.members.push(Member { seat: 3, name: "Dana".to_string(), host: false, token: "tok3".to_string(), joined_seq: 3 });
-        room.game = GameState::new(4);
+    async fn deal_new_game_keeps_names_and_moves_extra_members_to_watch() {
+        let mut room = table_of_three(None);
 
-        deal_new_game(&mut room, 4);
-
-        let seat_of = |name: &str| room.members.iter().find(|m| m.name == name).unwrap().seat;
-        assert_eq!(seat_of("Dana"), 1, "the newest arrival sits right after the host");
-        assert_eq!(seat_of("Bob"), 2);
-        assert_eq!(room.game.current_player_index, 3, "the seat after Bob's new seat starts");
-        assert_eq!(seat_of("Carol"), 3);
+        // Shrink to two players. Who plays is host-then-recency, so Carol (the
+        // latest arrival) plays and Bob watches. Which of the two seats each
+        // player gets is shuffled.
+        deal_new_game(&mut room, 2);
+        assert_eq!(room.game.players.len(), 2);
+        let mut playing: Vec<String> = room.game.players.iter().map(|p| p.name.clone()).collect();
+        playing.sort();
+        assert_eq!(playing, ["Carol", "Host"]);
+        for (seat, player) in room.game.players.iter().enumerate() {
+            assert_eq!(player.name, name_at(&room, seat), "each seat's player is the member sitting there");
+        }
+        // Nobody is dropped from the roster; the displaced member watches.
+        assert!(room.members.iter().any(|m| m.seat == 2 && m.name == "Bob"));
+        assert_eq!(room.members.len(), 3);
     }
 
     #[tokio::test]
-    async fn a_room_from_before_the_rotation_was_tracked_starts_tracking_it() {
-        // No recorded starter: keep GameState::new's pick, and remember it so
-        // the deal after that rotates.
-        let mut room = rotation_room(None);
-        deal_new_game(&mut room, 3);
-        let first = room.game.current_player_index;
-        assert_eq!(room.last_starter, Some(first));
-        deal_new_game(&mut room, 3);
-        assert_eq!(room.game.current_player_index, (first + 1) % 3);
+    async fn everyone_starts_once_before_anyone_starts_twice() {
+        let mut room = table_of_three(None);
+        let mut starters = Vec::new();
+        for _ in 0..30 {
+            deal_new_game(&mut room, 3);
+            starters.push(starter_name(&room));
+        }
+        for round in starters.chunks(3) {
+            let mut round = round.to_vec();
+            round.sort();
+            assert_eq!(round, ["Bob", "Carol", "Host"], "each round of three deals: {starters:?}");
+        }
+        assert!(starters.windows(2).all(|w| w[0] != w[1]), "nobody starts twice in a row, even across rounds: {starters:?}");
+    }
+
+    #[tokio::test]
+    async fn the_seating_changes_between_deals() {
+        // Shuffled each deal: over 30 deals of three, seeing the same order
+        // every time has odds of (1/6)^29. Seeing fewer than three of the six
+        // orders is also vanishingly unlikely.
+        let mut room = table_of_three(None);
+        let mut orders = HashSet::new();
+        for _ in 0..30 {
+            deal_new_game(&mut room, 3);
+            orders.insert((0..3).map(|seat| name_at(&room, seat)).collect::<Vec<_>>());
+        }
+        assert!(orders.len() >= 3, "only saw {orders:?}");
+    }
+
+    #[tokio::test]
+    async fn the_game_that_just_ended_counts_toward_the_round() {
+        // Bob (seat 1) started the game being replaced - e.g. the room's first
+        // deal, picked by GameState::new - so the next starter is someone else.
+        for _ in 0..20 {
+            let mut room = table_of_three(Some(1));
+            deal_new_game(&mut room, 3);
+            assert_ne!(starter_name(&room), "Bob");
+            assert_eq!(room.started, ["tok1"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_round_does_not_start_with_whoever_ended_the_last_one() {
+        // Host and Bob have started; Carol (seat 2) started the game just
+        // ending, which completes the round. The new round leaves her out.
+        for _ in 0..20 {
+            let mut room = table_of_three(Some(2));
+            room.started = vec!["tok0".to_string(), "tok1".to_string()];
+            deal_new_game(&mut room, 3);
+            assert_ne!(starter_name(&room), "Carol");
+            assert!(room.started.is_empty(), "a fresh round: nobody has started it yet");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_filled_seat_starts() {
+        // Three seats, one person: the empty seats wait for joiners, and the
+        // game must not open on one of them.
+        let mut room = table_of_three(None);
+        room.members.truncate(1);
+        for _ in 0..20 {
+            deal_new_game(&mut room, 3);
+            assert_eq!(starter_name(&room), "Host");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_starter_is_in_range_when_the_table_shrinks_past_the_last_one() {
+        // Carol started from seat 2, and the next deal has two seats.
+        let mut room = table_of_three(Some(2));
+        deal_new_game(&mut room, 2);
+        assert!(room.game.current_player_index < 2);
+        assert_eq!(room.last_starter, Some(room.game.current_player_index));
+    }
+
+    #[test]
+    fn the_same_seed_seats_and_starts_the_same_way() {
+        // Seating and the starter are drawn from the deal's seed, so a deal is
+        // reproducible from it like the cards are.
+        let draw = || {
+            let mut room = table_of_three(Some(0));
+            let mut rng = GameRng::new(42);
+            let previous = credit_last_starter(&mut room);
+            reassign_seats(&mut room, 3, &mut rng);
+            let starter = pick_starter(&mut room, 3, previous.as_deref(), &mut rng);
+            (room.members.iter().map(|m| m.seat).collect::<Vec<_>>(), starter)
+        };
+        assert_eq!(draw(), draw());
     }
 
     #[tokio::test]
@@ -2279,51 +2357,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rotation_stays_in_range_if_the_table_shrank_past_the_last_starter() {
-        // The modulo in deal_new_game means "the next seat after the previous
-        // starter" is always well-defined in the *new* table, even when the
-        // starter is no longer seated at it - (2 + 1) % 2 is 1, not an
-        // out-of-range 3. Nothing needs an explicit fallback; this pins that
-        // the formula alone is enough. Carol is the oldest joiner, so the
-        // re-deal (host, then newest) seats Host and Bob and she watches from
-        // seat 2.
-        let mut room = Room {
-            id: "SHRINK".to_string(),
-            members: vec![
-                Member { seat: 0, name: "Host".to_string(), host: true, token: "tok0".to_string(), joined_seq: 0 },
-                Member { seat: 1, name: "Bob".to_string(), host: false, token: "tok1".to_string(), joined_seq: 2 },
-                Member { seat: 2, name: "Carol".to_string(), host: false, token: "tok2".to_string(), joined_seq: 1 },
-            ],
-            game: GameState::new(3),
-            chat: Vec::new(),
-            live: HashMap::new(),
-            last_starter: Some(2), // Carol went first
-            push_subs: HashMap::new(),
-            undo: Vec::new(),
-            profiles: HashMap::new(),
-        };
-
-        deal_new_game(&mut room, 2); // Carol's own seat no longer exists
-
-        assert_eq!(room.game.current_player_index, 1, "wraps within the new, smaller table");
-        assert!(room.game.current_player_index < room.game.players.len());
-    }
-
-    #[tokio::test]
-    async fn solo_deals_do_not_rotate() {
-        let mut room = Room {
-            id: "SOLOROT".to_string(),
-            members: vec![Member { seat: 0, name: "Alone".to_string(), host: true, token: "tok0".to_string(), joined_seq: 0 }],
-            game: GameState::new(1),
-            chat: Vec::new(),
-            live: HashMap::new(),
-            last_starter: None,
-            push_subs: HashMap::new(),
-            undo: Vec::new(),
-            profiles: HashMap::new(),
-        };
-        deal_new_game(&mut room, 1);
-        assert_eq!(room.game.current_player_index, 0, "there is only one seat to rotate to");
+    async fn solo_deals_start_with_the_only_seat() {
+        let mut room = table_of_three(None);
+        room.members.truncate(1);
+        for _ in 0..5 {
+            deal_new_game(&mut room, 1);
+            assert_eq!(room.game.current_player_index, 0);
+        }
     }
 
     /// A minimal AppState for calling handlers directly, without a router.
@@ -2418,6 +2458,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2426,8 +2467,9 @@ mod tests {
         deal_new_game(&mut room, 2);
 
         let seat_of = |name: &str| room.members.iter().find(|m| m.name == name).unwrap().seat;
-        assert_eq!(seat_of("Host"), 0, "the host always plays");
-        assert_eq!(seat_of("Newest"), 1, "the most recent arrival takes the other seat");
+        // Which of the two seats each gets is shuffled.
+        assert!(seat_of("Host") < 2, "the host always plays");
+        assert!(seat_of("Newest") < 2, "the most recent arrival takes the other seat");
         assert!(seat_of("Later") >= 2, "earlier arrivals move to spectator seats");
         assert!(seat_of("Early") >= 2);
         assert_eq!(room.game.players.len(), 2);
@@ -2450,6 +2492,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2487,6 +2530,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2494,8 +2538,12 @@ mod tests {
 
         deal_new_game(&mut room, 2);
 
-        assert_eq!(seat_for_token(&room, Some("t0")), Some(0));
-        assert_eq!(seat_for_token(&room, Some("t2")), Some(1), "Newest moved up and its token follows");
+        // Host and Newest share the two player seats in a shuffled order.
+        let host = seat_for_token(&room, Some("t0")).unwrap();
+        let newest = seat_for_token(&room, Some("t2")).unwrap();
+        let mut players = [host, newest];
+        players.sort();
+        assert_eq!(players, [0, 1], "Newest moved up and its token follows");
         assert_eq!(seat_for_token(&room, Some("t1")), Some(2), "Early moved down, still authenticates");
         // Every seat is distinct - a duplicate would let two people act as one.
         let mut seats: Vec<usize> = room.members.iter().map(|m| m.seat).collect();
@@ -2523,6 +2571,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2548,6 +2597,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2574,6 +2624,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2611,6 +2662,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2618,8 +2670,9 @@ mod tests {
 
         deal_new_game(&mut room, 3);
 
-        let alice = room.members.iter().find(|m| m.seat == 0).unwrap();
+        let alice = room.members.iter().find(|m| m.name == "Alice").unwrap();
         assert!(alice.host, "the host survives a re-deal");
+        assert!(alice.seat < 3, "and still plays");
         assert_eq!(room.members.iter().filter(|m| m.host).count(), 1, "still exactly one host");
     }
 
@@ -2637,6 +2690,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2686,6 +2740,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2712,6 +2767,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2753,6 +2809,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -2902,6 +2959,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -3074,7 +3132,7 @@ mod tests {
         apply_action(&mut room, &GameAction::NewGame { num_players: 3 }, Some(0)).unwrap();
         assert_eq!(room.game.players.len(), 3);
         assert_eq!(room.members.iter().filter(|m| m.host).count(), 1);
-        assert!(room.members.iter().find(|m| m.seat == 0).unwrap().host);
+        assert!(room.members.iter().find(|m| m.host).unwrap().seat < 3, "the host plays, in whichever seat");
     }
 
     #[test]
@@ -3102,6 +3160,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -3516,6 +3575,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::from([("t0".to_string(), 1), ("t1".to_string(), 1), ("t3".to_string(), 1)]),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -3534,7 +3594,7 @@ mod tests {
     #[test]
     fn with_nobody_connected_a_redeal_still_falls_back_to_recency() {
         // Right after a restart nobody has reconnected yet; the old ordering
-        // must still apply rather than scrambling seats.
+        // must still decide who plays (where they sit is shuffled).
         let mut room = Room {
             id: "COLD".to_string(),
             members: vec![
@@ -3546,13 +3606,14 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::new(),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
         };
         deal_new_game(&mut room, 2);
         let seat_of = |name: &str| room.members.iter().find(|m| m.name == name).unwrap().seat;
-        assert_eq!(seat_of("Late"), 1);
+        assert!(seat_of("Late") < 2, "the newer arrival plays");
         assert_eq!(seat_of("Early"), 2);
     }
 
@@ -3625,9 +3686,8 @@ mod tests {
     async fn ws_an_open_connection_follows_its_player_to_a_new_seat_after_a_redeal() {
         // The socket used to resolve its seat once, on connect. A re-deal
         // moves seats, so afterwards every open connection was shown - and
-        // authorized as - whoever inherited its *old* seat number. Seats are
-        // pinned here so the re-deal is guaranteed to move Dana (3 -> 1) and
-        // Bob (1 -> 2).
+        // authorized as - whoever inherited its *old* seat number. Dana starts
+        // in seat 3, which a 3-player re-deal is guaranteed to take from her.
         let state = test_state().await;
         let host = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 4, player_name: Some("Host".into()) }))
             .await
@@ -3663,22 +3723,28 @@ mod tests {
         let bob_view = recv(&mut bob_ws).await;
         recv(&mut host_ws).await;
 
-        assert_eq!(dana_view["payload"]["you"], 1, "Dana's connection learns her new seat");
-        assert_eq!(bob_view["payload"]["you"], 2, "and Bob's his");
+        // Seats are shuffled, so read where the re-deal put them. Host, Dana
+        // and Bob play (connected, newest first); the absent Ghost watches.
+        let seat_of = |name: &str| state.rooms.read().unwrap()[&host.id].members.iter().find(|m| m.name == name).unwrap().seat;
+        let (dana, bob) = (seat_of("Dana"), seat_of("Bob"));
+        assert!(dana < 3 && bob < 3);
+        assert_eq!(seat_of("Ghost"), 3, "the absent member watches");
+        assert_eq!(dana_view["payload"]["you"], dana, "Dana's connection learns her new seat");
+        assert_eq!(bob_view["payload"]["you"], bob, "and Bob's his");
         let game = &dana_view["payload"]["game"];
         // Checked by id, not suit: a 3-player deck has a Jester, which has no
         // suit even face up. Face-down placeholders take ids from the top of
         // the u32 range (see `face_down`).
         let face_down = |c: &serde_json::Value| c["id"].as_u64().unwrap() > (u32::MAX - 1000) as u64;
-        assert!(game["players"][1]["hand"].as_array().unwrap().iter().all(|c| !face_down(c)), "Dana sees her own new hand");
-        assert!(hands_are_hidden(game, Some(1)), "and nobody else's - not the hand of the seat she used to hold");
+        assert!(game["players"][dana]["hand"].as_array().unwrap().iter().all(|c| !face_down(c)), "Dana sees her own new hand");
+        assert!(hands_are_hidden(game, Some(dana)), "and nobody else's - not the hand of the seat she used to hold");
 
-        // Acting goes through the new seat too: her chat is credited to seat 1.
+        // Acting goes through the new seat too: her chat is credited to it.
         send(&mut dana_ws, serde_json::json!({ "type": "SendChat", "payload": { "text": "moved" } })).await;
         let seen = recv(&mut host_ws).await;
         let chat = seen["payload"]["chat"].as_array().unwrap();
         let last = chat.last().unwrap();
-        assert_eq!((last["seat"].as_u64(), last["name"].as_str()), (Some(1), Some("Dana")));
+        assert_eq!((last["seat"].as_u64(), last["name"].as_str()), (Some(dana as u64), Some("Dana")));
     }
 
     // ---- Web Push: who is pushed, the endpoints, and the whole path ----
@@ -3704,6 +3770,7 @@ mod tests {
             chat: Vec::new(),
             live: HashMap::from([("ta".to_string(), 1)]),
             last_starter: None,
+            started: Vec::new(),
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
@@ -3814,7 +3881,7 @@ mod tests {
     #[tokio::test]
     async fn ws_the_turn_reaching_a_player_whose_page_is_closed_sends_them_a_push() {
         // End to end: Alice is connected, Bob only subscribed. Alice re-deals
-        // with the rotation set so Bob starts - the turn reaches Bob with no
+        // having started the last game, so Bob starts - the turn reaches Bob with no
         // page open, so the (fake) push service receives an encrypted push
         // that Bob's browser key decrypts.
         let service = push::tests::fake_push_service(201).await;
@@ -3828,7 +3895,7 @@ mod tests {
             // Inserted directly: the validator would (rightly) refuse a
             // 127.0.0.1 endpoint, which is all a test push service can be.
             room.push_subs.insert(bob_token.clone(), bob_sub);
-            room.last_starter = Some(0); // next deal starts with seat 1 - Bob
+            room.last_starter = Some(0); // Alice went first, so Bob starts the next deal
         }
         let addr = serve(&state).await;
         let mut alice = connect(addr, &id, Some(&alice_token)).await;
@@ -3836,7 +3903,9 @@ mod tests {
 
         send(&mut alice, serde_json::json!({ "type": "NewGame", "payload": { "num_players": 2 } })).await;
         let msg = recv(&mut alice).await;
-        assert_eq!(msg["payload"]["game"]["current_player_index"], 1, "Bob starts the new deal");
+        // Seats are shuffled: Bob is whichever of the two Alice isn't in.
+        let bob_seat = 1 - msg["payload"]["you"].as_u64().unwrap();
+        assert_eq!(msg["payload"]["game"]["current_player_index"].as_u64(), Some(bob_seat), "Bob starts the new deal");
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while service.received.lock().unwrap().is_empty() {

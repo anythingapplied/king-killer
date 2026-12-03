@@ -79,10 +79,16 @@ out illegal cards. The server is authoritative and **rejects invalid actions
 silently**, so a divergence between the two shows up as a button that does
 nothing rather than an error. Change them together.
 
-**Rooms outlive games.** A `Room` holds members with stable seats; the
-`GameState` inside it is replaced whenever a new deal starts. Anything that
-should survive a re-deal (membership, chat, who the host is) belongs on `Room`,
-not on `GameState`.
+**Rooms outlive games.** A `Room` holds its members; the `GameState` inside it
+is replaced whenever a new deal starts. Anything that should survive a re-deal
+(membership, chat, who the host is) belongs on `Room`, not on `GameState`.
+
+**Seats are shuffled every deal.** Who plays is fixed (host, then whoever is
+connected, then the newest arrivals), but where they sit is random, and the
+starter is drawn from a bag: anyone seated who hasn't started this round,
+refilled once everyone has. So never assume the host is seat 0, or that a
+member keeps a seat number across deals - anything keyed by seat must be
+remapped in `reassign_seats` (chat is), or keyed by member token instead.
 
 **The whole `Room` is serialized into one `state_json` column.** New room-level
 fields need `#[serde(default)]` but no migration. The flip side: a field added

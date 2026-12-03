@@ -18,6 +18,12 @@
 //! silently, so a divergence surfaces as a click that does nothing — keep
 //! `is_valid_combo`, `Card::attack_value` and `calculate_attack_value` in step
 //! with their TypeScript counterparts.
+//!
+//! # Changes
+//!
+//! * 2026-12-02: `GameRng::pick` and `GameRng::shuffle` made public so the
+//!   server can shuffle seats and draw the starter from a deal's seed. The
+//!   algorithm and every existing stream are unchanged.
 
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +65,19 @@ impl GameRng {
     /// used here (< 2^-40) and determinism is what matters.
     fn next_index(&mut self, max: usize) -> usize {
         (self.next_u64() % (max as u64 + 1)) as usize
+    }
+
+    /// Uniform index in `0..len`, for callers outside the rules (the server's
+    /// seating). `None` for an empty range. Same draw as the deck shuffles, so
+    /// adding it changed no stream and needed no `RULES_VERSION` bump.
+    pub fn pick(&mut self, len: usize) -> Option<usize> {
+        len.checked_sub(1).map(|max| self.next_index(max))
+    }
+
+    /// Fisher-Yates shuffle - the one the decks use, for callers outside the
+    /// rules.
+    pub fn shuffle<T>(&mut self, slice: &mut [T]) {
+        shuffle(slice, self);
     }
 }
 

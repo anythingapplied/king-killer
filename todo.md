@@ -77,6 +77,14 @@ open are now closed, and a couple that read as closed turned out to be partial.
       first (set on create and on every deal, and moved with its person by
       `reassign_seats`), and the next deal starts from the seat after it.
       (Also reported as "the starting player should rotate each round".)
+- [x] **Seats are shuffled and the starter is drawn from a bag** (2026-12-02).
+      A fixed seating order and a strict rotation made every game look the
+      same. Who plays is still host, then connected, then newest; where they
+      sit is shuffled every deal. The starter is drawn at random from the
+      seated players who haven't started this round, and the bag refills once
+      everyone has - never with the person who just went. Both draws come from
+      the deal's seed. (Reported as "the starting player doesn't change often
+      enough".)
 - [x] **Grouped play log** (`play_log`) and **whole-game log** (`game_log`,
       capped at 200 entries).
 - [x] **A yield is recorded as a play**, so the board shows "Yield" instead of
