@@ -95,9 +95,11 @@ this is invisible mid-game — but it means nothing may live only in server
 memory. The client's 30-second `Ping` deliberately does *not* reset the idle
 timer.
 
-**Identity comes from the socket, never the message body.** The WebSocket
-carries `?token=...`, the seat secret issued at join; the server looks up which
-seat that token holds *each time it needs it* (a re-deal moves seats), and that
+**Identity comes from the connection, never the message body.** The browser's
+`HttpOnly` profile cookie rides along with the WebSocket and every request; the
+server finds the member that profile holds in the room (`member_token_for`),
+then looks up that member's seat *each time it needs it* (a re-deal moves
+seats). The member's token stays on the server - the page never sees one. That
 is what authorizes host-only actions (`NewGame`, `Reset`) and acting as yourself
 (`SetName`, `SendChat`). Everything else targets the game's own
 `current_player_index`. Don't add an action that trusts a seat sent in its
@@ -135,31 +137,29 @@ result needs it. The server sweeps at startup and daily
 (`king-killer-api/src/retention.rs`), so the leaderboard covers the last three
 years. Decided by Luke Alfuth, 2026-11-27.
 
-**If something goes wrong** (4.15). Tell **Dan** straight away about a
-suspected leak, a breach or exposed data - before investigating. How to reach
-him is still to be added (`todo.md`). Contain it (rotate the secret, take the
+**If something goes wrong** (4.15). Tell **Dan** (the repository owner,
+anythingjewish@gmail.com) straight away about a suspected leak, a breach or
+exposed data - before investigating. Contain it (rotate the secret, take the
 app down if needed) but keep the logs and data that show what happened.
 
 **Threat model** (4.1, STRIDE), and how each is handled:
 
 | Threat | Handled by |
 |---|---|
-| Acting as another player (spoofing) | The seat comes from a secret token issued at join, the person from an `HttpOnly` profile cookie; neither is ever taken from a message body. |
+| Acting as another player (spoofing) | The seat comes from the browser's `HttpOnly` profile cookie, which page scripts can't read; nothing identifying is ever taken from a message body. |
 | Another site acting with a player's cookie (CSRF) | Every POST needs `X-Requested-With`; there is no CORS, so no other origin can add it. |
 | Seeing hidden cards (information disclosure) | Each connection gets a view redacted for its own seat: other hands, the Tavern order, the castle order and the discard pile are hidden. |
 | Script injection (tampering) | React escapes everything shown; the Content-Security-Policy allows only this origin's scripts and nothing inline. |
 | Flooding rooms or seats (denial of service) | Per-client rate limits on create and join; 16 KiB WebSocket messages; capped chat and logs. |
-| Reading the database (disclosure) | Profile cookies are stored only as SHA-256 hashes; seat tokens never leave the server except in the one response that issues them. |
+| Reading the database (disclosure) | Profile cookies are stored only as SHA-256 hashes; seat tokens never leave the server at all. |
 
-Not covered yet: there is no sign-in (an approved deviation, below), and seat
-tokens are kept in the browser's `localStorage`, where any script on the page
-could read them - an open decision in `todo.md`.
+Not covered: there is no sign-in - an approved deviation, below.
 
 ### Approved deviations
 
 | Rule | What is done instead | Why | Approved |
 |---|---|---|---|
-| 4.2 - every endpoint behind sign-in through an identity provider | Anonymous play: no sign-in. A seat is proven by its seat token, a person by the `HttpOnly` profile cookie. | The game is a casual, link-shared table with no accounts by design (`AGENT.md`); nothing it holds needs more than that. Any sign-in added later must stay optional and light. | Luke Alfuth, 2026-11-27 |
+| 4.2 - every endpoint behind sign-in through an identity provider | Anonymous play: no sign-in. The browser's `HttpOnly` profile cookie identifies the person, and through it their seat in each room. | The game is a casual, link-shared table with no accounts by design (`AGENT.md`); nothing it holds needs more than that. Any sign-in added later must stay optional and light. | Luke Alfuth, 2026-11-27 |
 
 ## Deploying
 

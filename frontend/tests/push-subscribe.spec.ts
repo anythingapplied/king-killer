@@ -43,13 +43,14 @@ test('turning notifications on registers a push subscription for the room, and o
 
     const pushPost = () => host.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith(`/api/game/${gameId}/push`));
 
-    // On: subscribe against the server's key, then register with the seat token.
+    // On: subscribe against the server's key, then register it. No seat token
+    // in the request: the profile cookie says which member is subscribing.
     const on = pushPost();
     await host.click('[data-testid="notify-toggle"]');
     const onReq = await on;
     const onBody = onReq.postDataJSON();
     expect(onBody.subscription.endpoint).toBe('https://fcm.googleapis.com/fcm/send/e2e-device');
-    expect(onBody.token).toBeTruthy();
+    expect(onBody.token, 'the page holds no token to send').toBeUndefined();
     expect((await onReq.response())?.status(), 'the server accepts it').toBe(204);
     expect(await host.evaluate(() => (window as unknown as { __subscribedWith: string }).__subscribedWith))
         .toBe(TEST_VAPID_PUBLIC_KEY);

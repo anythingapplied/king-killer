@@ -17,8 +17,9 @@ record an approved deviation in the affected file's header.
 
 - **Determinism:** all randomness goes through `GameRng`; any change to the
   rules or the RNG bumps `RULES_VERSION` (README, "Things that will bite you").
-- **Identity comes from the server:** a seat from the socket's token, a person
-  from the profile cookie. Never trust a seat or player sent in a payload.
+- **Identity comes from the server:** a person and their seat from the
+  `HttpOnly` profile cookie; seat tokens never reach the page. Never trust a
+  seat or player sent in a payload, and never store a secret in the browser.
 - **One origin, no CORS:** Vite proxies `/api` in development. Every POST
   carries `X-Requested-With: king-killer`; client REST calls go through
   `frontend/src/api.ts`, never `fetch` directly.

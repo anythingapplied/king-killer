@@ -171,21 +171,21 @@ export const pushSupported = (): boolean =>
 
 /**
  * Registers (or, when `enabled` is false, withdraws) this browser's push
- * subscription for one room, proving the seat with its token. Best effort:
+ * subscription for one room; the profile cookie proves the seat. Best effort:
  * if the server has no VAPID keys or anything fails, the page-only
  * notification is still there, so errors are logged and the page carries on.
  */
 export const syncPushSubscription = async (
     gameId: string,
-    token: string,
     enabled: boolean,
 ): Promise<void> => {
     if (!pushSupported()) return;
     try {
         const reg = await serviceWorker();
         if (!reg) return;
+        // No seat token: the server knows the member from the profile cookie.
         const post = (subscription: PushSubscriptionJSON | null) =>
-            apiPostJson(`/api/game/${gameId}/push`, { token, subscription });
+            apiPostJson(`/api/game/${gameId}/push`, { subscription });
 
         if (!enabled || notificationPermission() !== 'granted') {
             // Only worth telling the server if this browser ever subscribed.

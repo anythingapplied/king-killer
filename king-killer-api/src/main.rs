@@ -9,9 +9,11 @@
 //!
 //! # Authority
 //!
-//! The socket authenticates with `?token=...`, the secret issued once by
-//! `join`/`create`, and the seat is *derived* from it - a seat number is
-//! public, so nothing a client asserts about which seat it holds is trusted.
+//! A connection is identified by the browser's `HttpOnly` profile cookie: the
+//! server finds the member that profile holds in the room and *derives* the
+//! seat from that member's token, which never leaves the server
+//! (`member_token_for`). A seat number is public, so nothing a client asserts
+//! about which seat it holds is trusted.
 //! That identity gates host-only actions (`NewGame`/`Reset`), acting as
 //! yourself (`SetName`, `SendChat`) and taking your own turn, and it decides
 //! how much of the state a connection is shown (see `redact_for`).
@@ -50,6 +52,12 @@
 //! * 2026-11-28: Data older than 3 years is removed at startup and daily
 //!   (`retention`). Anonymous play is a recorded, approved deviation from
 //!   Standards 4.2 - see the README's "Approved deviations".
+//! * 2026-11-29: Seat tokens no longer reach the page. They were returned by
+//!   create/join and kept in `localStorage`, readable by any script there
+//!   (Standards 4.2). The socket, `GET /api/game/{id}`, join and push now find
+//!   the member from the profile cookie (`member_token_for`); joining again
+//!   returns the seat already held. A token an older page saved is accepted
+//!   once and linked to the cookie.
 
 mod limits;
 mod profiles;
@@ -923,16 +931,60 @@ async fn create_game_route(
 }
 
 /// `join_game_seat`, plus linking the joiner to their lasting profile.
+///
+/// A browser whose profile already holds a seat here gets that seat back
+/// instead of a second one: with no token in the page, joining again is how a
+/// player comes back from another tab or after clearing nothing at all.
 async fn join_game_route(
     Path(id): Path<String>,
     State(state): State<AppState>,
     jar: CookieJar,
     Json(payload): Json<JoinRequest>,
 ) -> Result<(CookieJar, Json<JoinResponse>), ApiErrorResponse> {
+    if let Some(token) = member_token_for(&state, &id, None, &jar).await {
+        let rooms = state.rooms.read().unwrap();
+        if let Some(seat) = rooms.get(&id).and_then(|room| seat_for_token(room, Some(&token))) {
+            let spectator = rooms.get(&id).is_some_and(|room| seat >= room.game.players.len());
+            return Ok((jar, Json(JoinResponse { seat_index: seat, token, spectator })));
+        }
+    }
     let name = payload.name.clone();
     let Json(response) = join_game_seat(Path(id.clone()), State(state.clone()), Json(payload)).await?;
     let jar = link_profile(&state, jar, &id, &response.token, name.as_deref()).await;
     Ok((jar, Json(response)))
+}
+
+/// The member a request is acting as in room `room_id`, by token.
+///
+/// The browser's profile cookie decides it: the member linked to that
+/// profile in this room. `legacy_token` is a seat token a page saved before
+/// tokens were kept out of the browser; a valid one is accepted (and its
+/// member linked to the cookie's profile, so it's never needed again).
+async fn member_token_for(state: &AppState, room_id: &str, legacy_token: Option<&str>, jar: &CookieJar) -> Option<String> {
+    if let Some(token) = legacy_token.filter(|t| !t.is_empty()) {
+        let valid = state.rooms.read().unwrap().get(room_id).is_some_and(|room| seat_for_token(room, Some(token)).is_some());
+        if valid {
+            link_existing_profile(state, room_id, token, jar).await;
+            return Some(token.to_string());
+        }
+    }
+    let player_id = match profiles::find_profile(&state.db, jar).await {
+        Ok(found) => found?,
+        Err(error) => {
+            tracing::error!(room_id, "could not look up a player profile: {error}");
+            return None;
+        }
+    };
+    let rooms = state.rooms.read().unwrap();
+    let room = rooms.get(room_id)?;
+    // A profile normally holds one member per room; if an old room has
+    // several (joined twice before seats followed profiles), take the lowest
+    // seat, so the choice is stable.
+    room.members
+        .iter()
+        .filter(|m| room.profiles.get(&m.token) == Some(&player_id))
+        .min_by_key(|m| m.seat)
+        .map(|m| m.token.clone())
 }
 
 /// Links a room member (by token) to the request's profile, creating the
@@ -1114,7 +1166,10 @@ struct CreateGameRequest {
 struct GameResponse {
     id: String,
     state: RoomSnapshot,
-    /// The creator's seat-0 token, issued here and nowhere else.
+    /// The creator's seat-0 token. Server-side only: never serialized, so it
+    /// never reaches the page - the browser is identified by its profile
+    /// cookie instead (`member_token_for`).
+    #[serde(skip_serializing)]
     token: String,
 }
 
@@ -1247,8 +1302,8 @@ struct JoinRequest {
 #[derive(Serialize, Debug)]
 struct JoinResponse {
     seat_index: usize,
-    /// The seat's secret. The client stores it and presents it on the socket;
-    /// this response is the only time the server ever sends it.
+    /// The member's token. Server-side only, like `GameResponse::token`.
+    #[serde(skip_serializing)]
     token: String,
     /// True when all player seats were taken and this member got a spectator
     /// seat (they can watch but not act).
@@ -1299,17 +1354,20 @@ fn broadcast_room(state: &AppState, room: &Room) {
     }
 }
 
+/// The room, as the caller may see it. A browser whose profile holds a seat
+/// gets that seat's view, with `you` set - which is how a returning player
+/// learns they're already seated and skips the join. Anyone else gets the
+/// everyone-can-see view.
 async fn get_game(
     Path(id): Path<String>,
     State(state): State<AppState>,
+    jar: CookieJar,
 ) -> Result<Json<RoomSnapshot>, ApiErrorResponse> {
+    let member = member_token_for(&state, &id, None, &jar).await;
     let rooms = state.rooms.read().unwrap();
     if let Some(room) = rooms.get(&id) {
         touch(&state.last_activity);
-        // No caller identity on this route at all, so it gets the
-        // everyone-can-see view. A resuming player's own hand arrives on the
-        // socket a moment later, redacted for their seat.
-        Ok(Json(redact_for(&snapshot(room), None)))
+        Ok(Json(redact_for(&snapshot(room), seat_for_token(room, member.as_deref()))))
     } else {
         Err(api_error(
             axum::http::StatusCode::NOT_FOUND,
@@ -1339,8 +1397,10 @@ async fn push_key(State(state): State<AppState>) -> Result<Json<PushKeyResponse>
 
 #[derive(Deserialize)]
 struct PushSubscribeRequest {
-    /// The seat token: proves which member is subscribing.
-    token: String,
+    /// A seat token saved by an older page. Current pages send none: the
+    /// profile cookie says who is subscribing.
+    #[serde(default)]
+    token: Option<String>,
     /// The browser's subscription, or `null` to stop pushes.
     subscription: Option<push::PushSubscription>,
 }
@@ -1353,26 +1413,27 @@ struct PushSubscribeRequest {
 async fn set_push_subscription(
     Path(id): Path<String>,
     State(state): State<AppState>,
+    jar: CookieJar,
     Json(payload): Json<PushSubscribeRequest>,
 ) -> Result<axum::http::StatusCode, ApiErrorResponse> {
+    if !state.rooms.read().unwrap().contains_key(&id) {
+        return Err(api_error(axum::http::StatusCode::NOT_FOUND, format!("No game with code {id}")));
+    }
+    let Some(token) = member_token_for(&state, &id, payload.token.as_deref(), &jar).await else {
+        return Err(api_error(axum::http::StatusCode::FORBIDDEN, "You don't hold a seat in this room"));
+    };
     let room = {
         let mut rooms = state.rooms.write().unwrap();
         let room = rooms.get_mut(&id).ok_or_else(|| {
             api_error(axum::http::StatusCode::NOT_FOUND, format!("No game with code {id}"))
         })?;
-        if seat_for_token(room, Some(&payload.token)).is_none() {
-            return Err(api_error(
-                axum::http::StatusCode::FORBIDDEN,
-                "That token doesn't hold a seat in this room",
-            ));
-        }
         match payload.subscription {
             Some(sub) => {
                 push::validate(&sub).map_err(|e| api_error(axum::http::StatusCode::BAD_REQUEST, e))?;
-                room.push_subs.insert(payload.token, sub);
+                room.push_subs.insert(token, sub);
             }
             None => {
-                room.push_subs.remove(&payload.token);
+                room.push_subs.remove(&token);
             }
         }
         room.clone()
@@ -1691,17 +1752,15 @@ fn current_seat(rooms: &HashMap<String, Room>, id: &str, token: Option<&str>) ->
     rooms.get(id).and_then(|room| seat_for_token(room, token))
 }
 
-async fn handle_socket(socket: WebSocket, id: String, token: Option<String>, jar: CookieJar, state: AppState) {
+async fn handle_socket(socket: WebSocket, id: String, legacy_token: Option<String>, jar: CookieJar, state: AppState) {
+    // Who this connection is: the member the profile cookie holds in this room
+    // (or an old page's saved token, which also links that member to the
+    // cookie). Resolved once - the member, not the seat: everything below
+    // looks the seat up from this token each time, since a re-deal moves seats.
+    let token = member_token_for(&state, &id, legacy_token.as_deref(), &jar).await;
     // The seat as the connection opens: used for membership (LiveGuard) and
-    // the first snapshot. Everything after re-resolves it - a re-deal moves
-    // seats, and a connection that kept this one would be shown, and act as,
-    // whoever inherited its old seat number.
+    // the first snapshot.
     let seat = current_seat(&state.rooms.read().unwrap(), &id, token.as_deref());
-    // A member who joined before profiles existed is linked on their next
-    // visit, so their future games count.
-    if let (Some(_), Some(member_token)) = (seat, token.as_deref()) {
-        link_existing_profile(&state, &id, member_token, &jar).await;
-    }
     // Held until this function returns, i.e. for the life of the connection.
     // Only an authenticated member counts; an observer isn't anyone to seat.
     let _live = seat.and(token.as_deref()).map(|t| LiveGuard::new(&state.rooms, &id, t));
@@ -2224,7 +2283,7 @@ mod tests {
     #[tokio::test]
     async fn get_unknown_game_reports_the_code_that_was_not_found() {
         let state = test_state().await;
-        let err = get_game(Path("GHOST99".to_string()), State(state)).await.unwrap_err();
+        let err = get_game(Path("GHOST99".to_string()), State(state), CookieJar::default()).await.unwrap_err();
         assert_eq!(err.0, axum::http::StatusCode::NOT_FOUND);
         assert!(err.1.0.message.contains("GHOST99"));
     }
@@ -3062,18 +3121,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_create_returns_the_room_the_creator_and_a_token() {
+    async fn http_create_returns_the_room_and_never_a_token() {
         let state = test_state().await;
-        let (status, body) = http(&state, post_json("/api/game", r#"{"num_players":2,"player_name":"Alice"}"#)).await;
+        let (status, cookie, body) =
+            http_with_cookie(&state, post_json("/api/game", r#"{"num_players":2,"player_name":"Alice"}"#)).await;
         assert_eq!(status, StatusCode::OK);
+        assert!(cookie.is_some(), "the browser is identified by its profile cookie instead");
         let id = body["id"].as_str().unwrap();
-        let token = body["token"].as_str().unwrap();
         assert_eq!(id.len(), 6);
-        assert!(token.len() >= 32);
         assert_eq!(body["state"]["you"], 0, "the creator is told they hold seat 0");
         assert_eq!(body["state"]["game"]["players"][0]["name"], "Alice");
-        // The token is issued in its own field and nowhere inside the room view.
-        assert!(!body["state"].to_string().contains(token), "the snapshot never carries a token");
+        // The seat token stays on the server: not a field, not inside the room.
+        assert!(body.get("token").is_none(), "no token field");
+        let token = state.rooms.read().unwrap()[id].members[0].token.clone();
+        assert!(token.len() >= 32);
+        assert!(!body.to_string().contains(&token), "the response never carries the token");
         assert!(hands_are_hidden(&body["state"]["game"], Some(0)), "only the creator's own hand is visible");
         assert!(state.rooms.read().unwrap().contains_key(id), "the room is registered");
     }
@@ -3115,8 +3177,9 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(joined["seat_index"], 1);
         assert_eq!(joined["spectator"], false);
-        let token = joined["token"].as_str().unwrap();
-        assert_eq!(seat_for_token(&state.rooms.read().unwrap()[&id], Some(token)), Some(1));
+        assert!(joined.get("token").is_none(), "the seat token stays on the server");
+        let token = state.rooms.read().unwrap()[&id].members[1].token.clone();
+        assert_eq!(seat_for_token(&state.rooms.read().unwrap()[&id], Some(&token)), Some(1));
 
         let (status, room) = http(&state, Request::get(format!("/api/game/{id}")).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::OK);
@@ -3931,7 +3994,7 @@ mod tests {
 
         let rooms = state.rooms.read().unwrap();
         let first = &rooms[created["id"].as_str().unwrap()];
-        assert_eq!(first.profiles.get(created["token"].as_str().unwrap()), Some(&1));
+        assert_eq!(first.profiles.get(&first.members[0].token), Some(&1));
         assert_eq!(rooms[other_id].profiles.values().filter(|&&id| id == 1).count(), 1);
     }
 
@@ -4179,5 +4242,108 @@ mod tests {
         .unwrap_or(false);
         assert!(closed, "the server drops a connection that sends an oversized message");
         assert!(state.rooms.read().unwrap()[&id].chat.iter().all(|m| m.text.len() < WS_MAX_MESSAGE_BYTES));
+    }
+
+    // ---- Seats follow the profile cookie, with no token in the page ----
+
+    /// A socket that presents only a cookie, as the page now does.
+    async fn connect_with_cookie(addr: std::net::SocketAddr, id: &str, cookie: &str) -> Ws {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut req = format!("ws://{addr}/api/ws/{id}").into_client_request().unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.unwrap().0
+    }
+
+    /// Alice creates a 2-player room through the router; Bob joins it from a
+    /// second browser. Returns the room id and both cookies.
+    async fn cookie_room(state: &AppState) -> (String, String, String) {
+        let (_, alice, created) =
+            http_with_cookie(state, post_json("/api/game", r#"{"num_players":2,"player_name":"Alice"}"#)).await;
+        let id = created["id"].as_str().unwrap().to_string();
+        let (_, bob, _) = http_with_cookie(state, post_json(&format!("/api/game/{id}/join"), r#"{"name":"Bob"}"#)).await;
+        (id, alice.unwrap(), bob.unwrap())
+    }
+
+    #[tokio::test]
+    async fn ws_the_cookie_alone_says_which_seat_a_socket_holds() {
+        let state = test_state().await;
+        let (id, alice, bob) = cookie_room(&state).await;
+        let addr = serve(&state).await;
+
+        let mut bob_ws = connect_with_cookie(addr, &id, &bob).await;
+        let msg = recv(&mut bob_ws).await;
+        assert_eq!(msg["payload"]["you"], 1);
+        assert!(hands_are_hidden(&msg["payload"]["game"], Some(1)), "Bob sees his own hand only");
+
+        // And it acts as that seat: Bob renames himself.
+        let mut alice_ws = connect_with_cookie(addr, &id, &alice).await;
+        assert_eq!(recv(&mut alice_ws).await["payload"]["you"], 0);
+        send(&mut bob_ws, serde_json::json!({ "type": "SetName", "payload": { "seat": 1, "name": "Robert" } })).await;
+        assert_eq!(recv(&mut alice_ws).await["payload"]["game"]["players"][1]["name"], "Robert");
+
+        // A browser with no seat here is nobody.
+        let mut stranger = connect_with_cookie(addr, &id, &format!("{}=unknown", profiles::PROFILE_COOKIE)).await;
+        assert!(recv(&mut stranger).await["payload"]["you"].is_null());
+    }
+
+    #[tokio::test]
+    async fn http_a_returning_browser_learns_its_seat_and_rejoining_keeps_it() {
+        let state = test_state().await;
+        let (id, _, bob) = cookie_room(&state).await;
+
+        let mut get = Request::get(format!("/api/game/{id}")).body(Body::empty()).unwrap();
+        get.headers_mut().insert("cookie", bob.parse().unwrap());
+        let (status, room) = http(&state, get).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(room["you"], 1, "the page learns it is already seated");
+        assert!(hands_are_hidden(&room["game"], Some(1)));
+        assert!(!room["game"]["players"][1]["hand"].as_array().unwrap().is_empty());
+
+        // Joining again from the same browser returns the same seat - no second member.
+        let (status, _, again) =
+            http_with_cookie(&state, post_json_with_cookie(&format!("/api/game/{id}/join"), r#"{"name":"Bob"}"#, &bob)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again["seat_index"], 1);
+        assert_eq!(state.rooms.read().unwrap()[&id].members.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn http_push_subscriptions_are_owned_by_the_cookie() {
+        let state = test_state().await;
+        let (id, _, bob) = cookie_room(&state).await;
+        let sub = r#"{"subscription":{"endpoint":"https://fcm.googleapis.com/fcm/send/abc","keys":{"p256dh":"BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM","auth":"tBHItJI5svbpez7KI4CCXg"}}}"#;
+
+        let (status, _) = http(&state, post_json(&format!("/api/game/{id}/push"), sub)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "no cookie, no seat, no subscription");
+
+        let (status, _, _) = http_with_cookie(&state, post_json_with_cookie(&format!("/api/game/{id}/push"), sub, &bob)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let rooms = state.rooms.read().unwrap();
+        let bob_token = &rooms[&id].members[1].token;
+        assert!(rooms[&id].push_subs.contains_key(bob_token), "stored for Bob's member, found by his cookie");
+    }
+
+    #[tokio::test]
+    async fn ws_an_old_pages_saved_token_still_works_and_links_the_cookie() {
+        // A page from before this change still has a seat token saved. It may
+        // use it once; that links its member to the cookie, after which the
+        // cookie alone is enough.
+        let state = test_state().await;
+        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 2, player_name: Some("Old".into()) }))
+            .await
+            .unwrap()
+            .0;
+        let (_, jar) = profiles::profile_for(&state.db, CookieJar::default(), None, new_token).await.unwrap();
+        let cookie = format!("{}={}", profiles::PROFILE_COOKIE, jar.get(profiles::PROFILE_COOKIE).unwrap().value());
+        let addr = serve(&state).await;
+
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut req = format!("ws://{addr}/api/ws/{}?token={}", created.id, created.token).into_client_request().unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        let mut legacy = tokio_tungstenite::connect_async(req).await.unwrap().0;
+        assert_eq!(recv(&mut legacy).await["payload"]["you"], 0);
+
+        let mut cookie_only = connect_with_cookie(addr, &created.id, &cookie).await;
+        assert_eq!(recv(&mut cookie_only).await["payload"]["you"], 0, "the cookie now holds the seat");
     }
 }

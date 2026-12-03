@@ -47,6 +47,30 @@ const parseSeat = (raw: string | null): number | null => {
   return Number.isInteger(seat) && seat >= 0 ? seat : null;
 };
 
+/**
+ * A seat token an older version of this page saved for room `id`, if any.
+ * The page no longer stores one - the profile cookie identifies the browser -
+ * but a player mid-game when that changed still has theirs; it is sent once,
+ * so the server can link it to the cookie, then forgotten.
+ */
+const readLegacyToken = (id: string): string | null => {
+  try {
+    return localStorage.getItem(`token_${id}`);
+  } catch {
+    return null; // storage blocked: nothing saved either
+  }
+};
+
+/** Drops an older page's saved token and seat once the cookie holds the seat. */
+const forgetLegacyToken = (id: string) => {
+  try {
+    localStorage.removeItem(`token_${id}`);
+    localStorage.removeItem(`seat_${id}`);
+  } catch {
+    // Storage blocked: nothing to remove.
+  }
+};
+
 export interface DefeatFlight {
     id: number; // uniquely identifies this defeat
     card: CardType;
@@ -215,12 +239,11 @@ export const useGameLogic = () => {
   // Keep the server's push subscription for this room in step with the
   // toggle: registered while notifications are on (so the turn reaches a
   // suspended page, e.g. on iOS), withdrawn when they're switched off. Re-run
-  // per room, since a subscription is stored per room and seat token.
+  // per room, since a subscription is stored per room and member. The server
+  // knows the member from the profile cookie.
   useEffect(() => {
     if (!gameId || myPlayerId === null) return;
-    let token: string | null = null;
-    try { token = localStorage.getItem(`token_${gameId}`); } catch { /* no storage */ }
-    if (token) void syncPushSubscription(gameId, token, turnNotify);
+    void syncPushSubscription(gameId, turnNotify);
   }, [gameId, myPlayerId, turnNotify]);
 
   // Once the player is back on the page the notification has done its job.
@@ -417,13 +440,13 @@ export const useGameLogic = () => {
   const connectWebSocket = useCallback(() => {
     const id = gameId;
     if (!id || intentionalCloseRef.current) return;
-    // The seat token is the connection's identity (see WsParams in main.rs).
-    // The server derives the seat from it rather than trusting a seat we claim,
-    // so a missing token means watching rather than playing. Every path that
-    // sets gameId writes the token first, so it is always in place by the time
-    // this runs - no need to re-connect when the seat becomes known.
-    const token = localStorage.getItem(`token_${id}`);
-    const socket = new WebSocket(`${WS_BASE}/api/ws/${id}${token ? `?token=${encodeURIComponent(token)}` : ''}`);
+    // Identity rides in the profile cookie, which the browser sends with the
+    // socket (same origin): the server finds this browser's seat from it. The
+    // page holds no secret. A seat token saved by an older version of the page
+    // is sent this once - the server links it to the cookie - and then dropped
+    // (see onState).
+    const legacyToken = readLegacyToken(id);
+    const socket = new WebSocket(`${WS_BASE}/api/ws/${id}${legacyToken ? `?token=${encodeURIComponent(legacyToken)}` : ''}`);
     ws.current = socket;
     // A socket we have already moved on from can still deliver a frame that was
     // in flight when we closed it. Applying it overwrites the room we just
@@ -458,14 +481,13 @@ export const useGameLogic = () => {
       setRoster(payload.members);
       setChat(payload.chat ?? []);
       setUndoSeat(payload.undo_seat ?? null);
-      // The server decides which seat this connection holds (it resolves the
-      // token); a re-deal can move it, so trust this over the seat stored at
-      // join. Guarded so an older server that omits the field doesn't wipe it.
+      // The server decides which seat this connection holds (from the cookie);
+      // a re-deal can move it, so this always wins. Guarded so an older server
+      // that omits the field doesn't wipe it.
       if (payload.you !== undefined) {
         setMyPlayerId(payload.you);
-        if (payload.you !== null) {
-          localStorage.setItem(`seat_${payload.id}`, String(payload.you));
-        }
+        // The server has linked any old saved token to the cookie by now.
+        if (legacyToken && payload.you !== null) forgetLegacyToken(id);
       }
       applyServerState(payload.game);
     };
@@ -632,9 +654,8 @@ export const useGameLogic = () => {
     setGameId(data.id); setRoster(data.state.members); setMyPlayerId(0);
     serverStateRef.current = data.state.game;
     applyServerState(data.state.game);
-    localStorage.setItem(`seat_${data.id}`, "0");
-    // Issued once, here and nowhere else; without it this client cannot act.
-    if (data.token) localStorage.setItem(`token_${data.id}`, data.token);
+    // Nothing to keep: the response set this browser's profile cookie, and
+    // that is what holds seat 0 from here on.
     setUrlGameId(data.id);
   };
 
@@ -673,19 +694,18 @@ export const useGameLogic = () => {
       }
       const snap = await res.json() as RoomSnapshot;
 
-      // A seat from an earlier session (resume case) skips the join call.
-      // Only resume without re-joining if we still hold the seat's token; a
-      // remembered seat number alone no longer proves anything, so fall through
-      // to a fresh join instead of connecting as an observer.
-      const savedSeat = parseSeat(localStorage.getItem(`seat_${id}`));
-      const savedToken = localStorage.getItem(`token_${id}`);
-      if (savedSeat !== null && savedToken) {
+      // Already seated here (the server knows this browser by its profile
+      // cookie, and says so in `you`), or holding a seat token an older page
+      // saved: come back to that seat without joining again.
+      const legacySeat = readLegacyToken(id) ? parseSeat(localStorage.getItem(`seat_${id}`)) : null;
+      const seat = snap.you ?? legacySeat;
+      if (seat !== null && seat !== undefined) {
         setChat([]); setChatSeenAt(0);
         setGameId(id);
         serverStateRef.current = snap.game;
         applyServerState(snap.game);
         setRoster(snap.members);
-        setMyPlayerId(savedSeat);
+        setMyPlayerId(seat);
         setUrlGameId(id, push);
         return;
       }
@@ -707,8 +727,6 @@ export const useGameLogic = () => {
         applyServerState(snap.game);
         setRoster(snap.members);
         setMyPlayerId(data.seat_index);
-        localStorage.setItem(`seat_${id}`, data.seat_index.toString());
-        if (data.token) localStorage.setItem(`token_${id}`, data.token);
         setUrlGameId(id, push);
       } else {
         alert(await readApiErrorMessage(joinRes, 'Could not join the game. Please try again.'));
