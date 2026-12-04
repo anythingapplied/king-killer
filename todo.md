@@ -77,6 +77,12 @@ open are now closed, and a couple that read as closed turned out to be partial.
       first (set on create and on every deal, and moved with its person by
       `reassign_seats`), and the next deal starts from the seat after it.
       (Also reported as "the starting player should rotate each round".)
+- [x] **Past games on the leaderboard** (2026-12-04). `king-killer-api
+      backfill-results [--apply]` credits the finished game each room still
+      holds: linked profile, else a unique name match, else a placeholder
+      profile nobody can sign in as. Unnamed seats and ambiguous names are
+      skipped and listed. Earlier deals (old rules in `game_history`) are not
+      replayed.
 - [x] **Seats are shuffled and the starter is drawn from a bag** (2026-12-02).
       A fixed seating order and a strict rotation made every game look the
       same. Who plays is still host, then connected, then newest; where they

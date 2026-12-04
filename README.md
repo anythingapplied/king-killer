@@ -185,6 +185,17 @@ fly deploy --build-arg GIT_COMMIT=$(git rev-parse HEAD)
 the idle-shutdown behaviour above. The database lives on a mounted volume at
 `/data`.
 
+### Past games on the leaderboard (one-off)
+
+Games that finished before the leaderboard existed can be credited with
+`king-killer-api backfill-results` (a dry run that prints what it would do),
+then again with `--apply`. Safe to run twice. Who gets credit, and what is
+skipped, is in `king-killer-api/src/backfill.rs`. On Fly:
+
+```bash
+fly ssh console -a king-killer -C "/app/king-killer-api backfill-results"
+```
+
 ### Turn alerts by Web Push (optional)
 
 Players who turn on "Notify me on my turn" get a push when the turn reaches
