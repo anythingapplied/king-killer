@@ -180,7 +180,13 @@ Fly.io, via the `Dockerfile`:
 fly deploy --build-arg GIT_COMMIT=$(git rev-parse HEAD)
 ```
 
-`GET /api/health` then reports that commit; check it after a deploy. `fly.toml` sets
+`GET /api/health` then reports that commit; check it after a deploy. Fly
+also polls it while the machine runs (`fly.toml`), without keeping it awake.
+
+Pushes to main deploy themselves once the checks pass
+(`.github/workflows/deploy.yml`), given a `FLY_API_TOKEN` repository secret
+(`fly tokens create deploy -a king-killer`). Take a volume snapshot before a
+release that migrates data. `fly.toml` sets
 `auto_stop_machines` with `min_machines_running = 0`, which is the other half of
 the idle-shutdown behaviour above. The database lives on a mounted volume at
 `/data`.
