@@ -189,7 +189,8 @@ the idle-shutdown behaviour above. The database lives on a mounted volume at
 
 Games that finished before the leaderboard existed can be credited with
 `king-killer-api backfill-results` (a dry run that prints what it would do),
-then again with `--apply`. Safe to run twice. Who gets credit, and what is
+then again with `--apply`. Safe to run twice. `--alias "OLD=NEW"` (repeatable)
+credits a seat named OLD to the person named NEW. Who gets credit, and what is
 skipped, is in `king-killer-api/src/backfill.rs`. On Fly:
 
 ```bash

@@ -6,7 +6,11 @@
 //! ```text
 //! king-killer-api backfill-results           # dry run: prints what it would do
 //! king-killer-api backfill-results --apply   # writes it
+//! king-killer-api backfill-results --alias "LAA=LA"   # LAA is the same person as LA
 //! ```
+//!
+//! `--alias OLD=NEW` (repeatable, any case) credits a seat named OLD as if it
+//! were named NEW, for someone who played under another name.
 //!
 //! # What it reads
 //!
@@ -19,7 +23,7 @@
 //! 1. The profile the room already links to that seat's member, if any.
 //! 2. Otherwise the seat's name, ignoring case and surrounding spaces: exactly
 //!    one real profile with that name gets it.
-//! 3. No real profile with that name: a placeholder profile for the name,
+//! 3. No real profile with that name (after any `--alias`): a placeholder profile for the name,
 //!    created once and reused. Its `secret_hash` is `backfill:<name>`, which no
 //!    SHA-256 hex can equal, so no browser can ever sign in as it.
 //!
@@ -36,6 +40,7 @@
 //! # Changes
 //!
 //! * 2026-12-04: Created, to bring past games onto the leaderboard.
+//! * 2026-12-04: `--alias OLD=NEW`, for a player who used another name.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -96,8 +101,22 @@ fn match_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
+/// Parses `OLD=NEW` into the alias map `backfill` takes (keys matched any
+/// case). `None` when either side is blank.
+pub fn parse_alias(text: &str) -> Option<(String, String)> {
+    let (old, new) = text.split_once('=')?;
+    let (old, new) = (old.trim(), new.trim());
+    (!old.is_empty() && !new.is_empty()).then(|| (match_key(old), new.to_string()))
+}
+
 /// Credits finished games in `rooms` to profiles. Writes only when `apply`.
-pub async fn backfill(db: &SqlitePool, rooms: &HashMap<String, Room>, apply: bool) -> Result<Report, sqlx::Error> {
+/// `aliases` maps a seat's name (from [`parse_alias`]) to the name to credit.
+pub async fn backfill(
+    db: &SqlitePool,
+    rooms: &HashMap<String, Room>,
+    apply: bool,
+    aliases: &HashMap<String, String>,
+) -> Result<Report, sqlx::Error> {
     let mut report = Report { applied: apply, ..Report::default() };
 
     // Real profiles by name; placeholders are found by their hash instead.
@@ -133,7 +152,7 @@ pub async fn backfill(db: &SqlitePool, rooms: &HashMap<String, Room>, apply: boo
             continue;
         }
 
-        let Some(credits) = credit_seats(room, &by_name, &mut report) else { continue };
+        let Some(credits) = credit_seats(room, &by_name, aliases, &mut report) else { continue };
 
         let mut seats = Vec::with_capacity(credits.len());
         for credit in &credits {
@@ -158,7 +177,12 @@ pub async fn backfill(db: &SqlitePool, rooms: &HashMap<String, Room>, apply: boo
 
 /// Who each seat of a finished game goes to, or `None` (noted in the report)
 /// when the game can't be credited.
-fn credit_seats(room: &Room, by_name: &HashMap<String, Vec<i64>>, report: &mut Report) -> Option<Vec<Credit>> {
+fn credit_seats(
+    room: &Room,
+    by_name: &HashMap<String, Vec<i64>>,
+    aliases: &HashMap<String, String>,
+    report: &mut Report,
+) -> Option<Vec<Credit>> {
     let mut credits = Vec::with_capacity(room.game.players.len());
     for (seat, player) in room.game.players.iter().enumerate() {
         let member = room.members.iter().find(|m| m.seat == seat);
@@ -171,6 +195,7 @@ fn credit_seats(room: &Room, by_name: &HashMap<String, Vec<i64>>, report: &mut R
             report.unnamed.push(room.id.clone());
             return None;
         }
+        let name = aliases.get(&match_key(name)).map_or(name, String::as_str);
         match by_name.get(&match_key(name)).map(Vec::as_slice) {
             Some([only]) => credits.push(Credit::Profile(*only)),
             Some([_, _, ..]) => {
@@ -259,13 +284,13 @@ mod tests {
         exec(&db, "INSERT INTO players (id, secret_hash, name, last_seen_at) VALUES (1, 'h1', 'Ann', '2026-11-30 00:00:00')").await;
         let all = rooms(vec![finished_room(&db, "R1", &[" ann ", "Bob"], true).await]);
 
-        let dry = backfill(&db, &all, false).await.unwrap();
+        let dry = backfill(&db, &all, false, &HashMap::new()).await.unwrap();
         assert_eq!(dry.recorded.len(), 1);
         assert_eq!(dry.placeholders, ["Bob"]);
         let (results,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM game_results").fetch_one(&db).await.unwrap();
         assert_eq!(results, 0, "a dry run writes nothing");
 
-        let done = backfill(&db, &all, true).await.unwrap();
+        let done = backfill(&db, &all, true, &HashMap::new()).await.unwrap();
         assert_eq!(done.recorded, [("R1".to_string(), 2, true)]);
         assert_eq!(credited(&db, "R1").await, ["Ann", "Bob"]);
         let (hash, seen): (String, Option<String>) = sqlx::query_as("SELECT secret_hash, last_seen_at FROM players WHERE name = 'Bob'").fetch_one(&db).await.unwrap();
@@ -281,12 +306,25 @@ mod tests {
     async fn running_it_twice_changes_nothing_and_reuses_placeholders() {
         let db = db().await;
         let all = rooms(vec![finished_room(&db, "R1", &["Cy"], false).await, finished_room(&db, "R2", &["CY"], true).await]);
-        backfill(&db, &all, true).await.unwrap();
-        let again = backfill(&db, &all, true).await.unwrap();
+        backfill(&db, &all, true, &HashMap::new()).await.unwrap();
+        let again = backfill(&db, &all, true, &HashMap::new()).await.unwrap();
         assert_eq!(again.already_recorded, 2);
         assert!(again.recorded.is_empty());
         let (players,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM players").fetch_one(&db).await.unwrap();
         assert_eq!(players, 1, "one placeholder for Cy, whatever the case");
+    }
+
+    #[tokio::test]
+    async fn an_alias_credits_another_name() {
+        let db = db().await;
+        exec(&db, "INSERT INTO players (id, secret_hash, name) VALUES (1, 'h1', 'La')").await;
+        let all = rooms(vec![finished_room(&db, "R1", &["LAA"], true).await]);
+        let aliases: HashMap<_, _> = [parse_alias(" laa = LA ").unwrap()].into();
+        let report = backfill(&db, &all, true, &aliases).await.unwrap();
+        assert!(report.placeholders.is_empty());
+        assert_eq!(credited(&db, "R1").await, ["La"]);
+        assert_eq!(parse_alias("=LA"), None);
+        assert_eq!(parse_alias("LAA"), None);
     }
 
     #[tokio::test]
@@ -295,7 +333,7 @@ mod tests {
         exec(&db, "INSERT INTO players (id, secret_hash, name) VALUES (1, 'h1', 'Dee'), (2, 'h2', 'Ed')").await;
         let mut room = finished_room(&db, "R1", &["Ed"], true).await;
         room.profiles.insert("R1-t0".into(), 1);
-        backfill(&db, &rooms(vec![room]), true).await.unwrap();
+        backfill(&db, &rooms(vec![room]), true, &HashMap::new()).await.unwrap();
         assert_eq!(credited(&db, "R1").await, ["Dee"]);
     }
 
@@ -310,7 +348,7 @@ mod tests {
             finished_room(&db, "R2", &["Flo"], false).await,
             running,
         ]);
-        let report = backfill(&db, &all, true).await.unwrap();
+        let report = backfill(&db, &all, true, &HashMap::new()).await.unwrap();
         assert_eq!(report.finished, 2);
         assert_eq!(report.unnamed, ["R1"]);
         assert_eq!(report.ambiguous, [("R2".to_string(), "Flo".to_string())]);
@@ -324,7 +362,7 @@ mod tests {
         let db = db().await;
         let room = finished_room(&db, "R1", &["Hal"], true).await;
         profiles::record_result(&db, "R1", &room.game, &[None]).await.unwrap();
-        let report = backfill(&db, &rooms(vec![room]), true).await.unwrap();
+        let report = backfill(&db, &rooms(vec![room]), true, &HashMap::new()).await.unwrap();
         assert_eq!(report.already_recorded, 1);
         assert!(report.placeholders.is_empty());
     }

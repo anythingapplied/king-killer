@@ -71,7 +71,7 @@
 //!   deal's seed (`SEATING_SALT`); `Room::started` holds the bag.
 //! * 2026-12-04: `backfill-results [--apply]` on the command line credits
 //!   games that finished before the leaderboard to profiles, then exits
-//!   (`backfill`).
+//!   (`backfill`). `--alias OLD=NEW` credits one name as another.
 
 mod backfill;
 mod limits;
@@ -1237,20 +1237,28 @@ async fn main() {
         .await
         .expect("Failed to run migrations");
 
-    // `king-killer-api backfill-results [--apply]`: a one-off that credits
+    // `king-killer-api backfill-results [--apply] [--alias OLD=NEW]...`: a one-off that credits
     // games finished before the leaderboard existed, then exits (`backfill`).
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("backfill-results") {
-        let apply = match &args[1..] {
-            [] => false,
-            [flag] if flag == "--apply" => true,
-            _ => {
-                eprintln!("usage: king-killer-api backfill-results [--apply]");
-                std::process::exit(2);
+        let mut apply = false;
+        let mut aliases = HashMap::new();
+        let mut rest = args[1..].iter();
+        while let Some(arg) = rest.next() {
+            let alias = (arg == "--alias").then(|| rest.next().and_then(|a| backfill::parse_alias(a)));
+            match (arg.as_str(), alias) {
+                ("--apply", None) => apply = true,
+                ("--alias", Some(Some((old, new)))) => {
+                    aliases.insert(old, new);
+                }
+                _ => {
+                    eprintln!("usage: king-killer-api backfill-results [--apply] [--alias OLD=NEW]...");
+                    std::process::exit(2);
+                }
             }
-        };
+        }
         let rooms = load_rooms(&pool).await;
-        match backfill::backfill(&pool, &rooms, apply).await {
+        match backfill::backfill(&pool, &rooms, apply, &aliases).await {
             Ok(report) => print!("{report}"),
             Err(error) => {
                 eprintln!("backfill failed: {error}");
