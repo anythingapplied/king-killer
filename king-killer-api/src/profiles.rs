@@ -35,6 +35,9 @@
 //! * 2026-11-29: Device linking: one-time link codes and extra browsers per
 //!   profile (`player_devices`), so a player keeps their profile on another
 //!   device without a password.
+//! * 2026-12-04: `write_result` split out of `record_result` (which still
+//!   marks the players seen) so `backfill` can date a past game and leave
+//!   `last_seen_at` alone.
 //! * 2026-11-28: Profiles record when they were last used (`last_seen_at`),
 //!   for the 3-year retention sweep (`retention.rs`), and a result skips a
 //!   profile the sweep has removed.
@@ -256,6 +259,26 @@ pub async fn record_result(
     game: &GameState,
     seats: &[Option<i64>],
 ) -> Result<bool, sqlx::Error> {
+    let written = write_result(db, game_id, game, seats, None).await?;
+    if written {
+        // Finishing a game counts as using the profile.
+        let players: Vec<i64> = seats.iter().flatten().copied().collect();
+        mark_seen(db, &players).await?;
+    }
+    Ok(written)
+}
+
+/// Writes a finished game's result, once, without touching when its profiles
+/// were last used. `finished_at` (UTC, `YYYY-MM-DD HH:MM:SS`) dates it; `None`
+/// is now. `record_result` is the live path; `backfill` passes the room's last
+/// activity for games that finished before results were recorded.
+pub async fn write_result(
+    db: &SqlitePool,
+    game_id: &str,
+    game: &GameState,
+    seats: &[Option<i64>],
+    finished_at: Option<&str>,
+) -> Result<bool, sqlx::Error> {
     let won = match game.status {
         GameStatus::Won => true,
         GameStatus::Lost(_) => false,
@@ -264,13 +287,14 @@ pub async fn record_result(
 
     let mut tx = db.begin().await?;
     let inserted = sqlx::query(
-        "INSERT OR IGNORE INTO game_results (game_id, seed, player_count, won, team_key) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR IGNORE INTO game_results (game_id, seed, player_count, won, team_key, finished_at)          VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, CURRENT_TIMESTAMP))",
     )
     .bind(game_id)
     .bind(game.seed as i64)
     .bind(game.players.len() as i64)
     .bind(won)
     .bind(team_key(seats))
+    .bind(finished_at)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -295,9 +319,6 @@ pub async fn record_result(
         }
     }
     tx.commit().await?;
-    // Finishing a game counts as using the profile.
-    let players: Vec<i64> = seats.iter().flatten().copied().collect();
-    mark_seen(db, &players).await?;
     Ok(true)
 }
 

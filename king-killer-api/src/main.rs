@@ -69,7 +69,11 @@
 //!   never the person who just went. Replaces the fixed order and strict
 //!   rotation, which made every game look alike. Both draws come from the
 //!   deal's seed (`SEATING_SALT`); `Room::started` holds the bag.
+//! * 2026-12-04: `backfill-results [--apply]` on the command line credits
+//!   games that finished before the leaderboard to profiles, then exits
+//!   (`backfill`).
 
+mod backfill;
 mod limits;
 mod profiles;
 mod push;
@@ -1232,6 +1236,29 @@ async fn main() {
         .run(&pool)
         .await
         .expect("Failed to run migrations");
+
+    // `king-killer-api backfill-results [--apply]`: a one-off that credits
+    // games finished before the leaderboard existed, then exits (`backfill`).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("backfill-results") {
+        let apply = match &args[1..] {
+            [] => false,
+            [flag] if flag == "--apply" => true,
+            _ => {
+                eprintln!("usage: king-killer-api backfill-results [--apply]");
+                std::process::exit(2);
+            }
+        };
+        let rooms = load_rooms(&pool).await;
+        match backfill::backfill(&pool, &rooms, apply).await {
+            Ok(report) => print!("{report}"),
+            Err(error) => {
+                eprintln!("backfill failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     // Before loading, so a room past the retention period is never served.
     run_retention_sweep(&pool, None).await;
