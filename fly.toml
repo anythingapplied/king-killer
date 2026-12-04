@@ -1,3 +1,10 @@
+# Fly.io config for king-killer.
+#
+# Changes:
+# - 2026-12-04: Fly checks GET /api/health (database answering) every 30 s
+#   while the machine runs. It doesn't count as activity, so the machine still
+#   stops when idle.
+
 app = "king-killer"
 
 [build]
@@ -13,6 +20,13 @@ app = "king-killer"
   auto_stop_machines = true
   auto_start_machines = true
   min_machines_running = 0
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/api/health"
+    timeout = "5s"
 
 [mounts]
   source = "kingkiller_data"

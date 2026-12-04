@@ -1,0 +1,52 @@
+# Deploys main to Fly.io once the checks on it have passed.
+#
+# Needs a repository secret FLY_API_TOKEN: a deploy token for this app only
+# (`fly tokens create deploy -a king-killer`), set by the repository owner.
+# Without it the job fails at the deploy step and nothing changes on Fly.
+# A manual `fly deploy` still works as before (README, "Deploying").
+#
+# Actions are pinned to full commit SHAs (Standards 4.13), as in checks.yml.
+#
+# Changes:
+# - 2026-12-04: Created.
+
+name: deploy
+
+on:
+  workflow_run:
+    workflows: [checks]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One deploy at a time, in order; a newer one waits rather than cancelling.
+concurrency:
+  group: deploy-fly
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Only a push to main whose checks passed - never a pull request's run.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # 1.5
+      - name: Deploy
+        run: flyctl deploy --remote-only --build-arg GIT_COMMIT=${{ github.event.workflow_run.head_sha }}
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      - name: Check the live commit
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            live=$(curl -fsS --max-time 10 https://king-killer.fly.dev/api/health | jq -r .commit) || live=""
+            [ "$live" = "${{ github.event.workflow_run.head_sha }}" ] && { echo "live: $live"; exit 0; }
+            sleep 10
+          done
+          echo "::error::the site reports commit '$live', expected ${{ github.event.workflow_run.head_sha }}"
+          exit 1
