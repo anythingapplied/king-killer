@@ -72,7 +72,9 @@
 //! * 2026-12-04: `backfill-results [--apply]` on the command line credits
 //!   games that finished before the leaderboard to profiles, then exits
 //!   (`backfill`). `--alias OLD=NEW` credits one name as another.
+//! * 2026-12-05: `delete-room <ID> [--apply]` removes one room (`admin`).
 
+mod admin;
 mod backfill;
 mod limits;
 mod profiles;
@@ -1240,6 +1242,28 @@ async fn main() {
     // `king-killer-api backfill-results [--apply] [--alias OLD=NEW]...`: a one-off that credits
     // games finished before the leaderboard existed, then exits (`backfill`).
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `king-killer-api delete-room <ID> [--apply]`: removes one room, such as
+    // a test room, then exits (`admin`).
+    if args.first().map(String::as_str) == Some("delete-room") {
+        let (id, apply) = match &args[1..] {
+            [id] => (id.trim().to_uppercase(), false),
+            [id, flag] if flag == "--apply" => (id.trim().to_uppercase(), true),
+            _ => {
+                eprintln!("usage: king-killer-api delete-room <ID> [--apply]");
+                std::process::exit(2);
+            }
+        };
+        let rooms = load_rooms(&pool).await;
+        match admin::delete_room(&pool, &rooms, &id, apply).await {
+            Ok(removal) => print!("{removal}"),
+            Err(error) => {
+                eprintln!("delete-room failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if args.first().map(String::as_str) == Some("backfill-results") {
         let mut apply = false;
         let mut aliases = HashMap::new();
