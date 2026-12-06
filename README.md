@@ -203,6 +203,13 @@ skipped, is in `king-killer-api/src/backfill.rs`. On Fly:
 fly ssh console -a king-killer -C "/app/king-killer-api backfill-results"
 ```
 
+### Removing a room (one-off)
+
+`king-killer-api delete-room <ID>` prints what it would remove; add `--apply`
+to remove the room, its history and any profile only it used. Then restart the
+machine (`fly machine restart`) so the server drops its copy. See
+`king-killer-api/src/admin.rs`.
+
 ### Turn alerts by Web Push (optional)
 
 Players who turn on "Notify me on my turn" get a push when the turn reaches
