@@ -35,6 +35,8 @@
 //! * 2026-11-29: Device linking: one-time link codes and extra browsers per
 //!   profile (`player_devices`), so a player keeps their profile on another
 //!   device without a password.
+//! * 2026-12-05: Personal stats (`player_stats`): a player's record by table
+//!   size, win streaks and latest games, for their own eyes only.
 //! * 2026-12-04: `write_result` split out of `record_result` (which still
 //!   marks the players seen) so `backfill` can date a past game and leave
 //!   `last_seen_at` alone.
@@ -322,6 +324,98 @@ pub async fn write_result(
     Ok(true)
 }
 
+// ---- Personal stats ----
+
+/// How many of a player's latest games [`player_stats`] lists.
+pub const RECENT_GAMES: usize = 10;
+
+/// One table size in a player's record.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SizeRecord {
+    pub player_count: i64,
+    pub games: i64,
+    pub wins: i64,
+}
+
+/// One finished game, as its player sees it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RecentGame {
+    /// UTC, `YYYY-MM-DD HH:MM:SS`.
+    pub finished_at: String,
+    pub player_count: i64,
+    pub won: bool,
+    /// Everyone else credited with the game, by name.
+    pub teammates: Vec<String>,
+}
+
+/// A player's own record: shown only to that player (their cookie), never
+/// by id, so nobody can look anyone else up.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PlayerStats {
+    pub name: String,
+    /// Sizes with at least one game, smallest first.
+    pub by_size: Vec<SizeRecord>,
+    /// Wins in a row, at any size, ending with the latest game.
+    pub current_streak: i64,
+    pub best_streak: i64,
+    /// Newest first, at most [`RECENT_GAMES`].
+    pub recent: Vec<RecentGame>,
+}
+
+/// Longest and latest runs of wins, given results oldest first.
+pub fn streaks(results_oldest_first: &[bool]) -> (i64, i64) {
+    let (mut current, mut best) = (0, 0);
+    for &won in results_oldest_first {
+        current = if won { current + 1 } else { 0 };
+        best = best.max(current);
+    }
+    (current, best)
+}
+
+/// `player_id`'s record across every game credited to them.
+pub async fn player_stats(db: &SqlitePool, player_id: i64) -> Result<PlayerStats, sqlx::Error> {
+    let name = profile_name(db, player_id).await?;
+    let by_size = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT r.player_count, COUNT(*), SUM(r.won) FROM game_result_players gp \
+         JOIN game_results r ON r.id = gp.result_id WHERE gp.player_id = ?1 \
+         GROUP BY r.player_count ORDER BY r.player_count",
+    )
+    .bind(player_id)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(|(player_count, games, wins)| SizeRecord { player_count, games, wins })
+    .collect();
+
+    // Oldest first, for the streaks; ties on time keep the order recorded.
+    let games: Vec<(i64, String, i64, bool)> = sqlx::query_as(
+        "SELECT r.id, r.finished_at, r.player_count, r.won FROM game_result_players gp \
+         JOIN game_results r ON r.id = gp.result_id WHERE gp.player_id = ?1 \
+         ORDER BY r.finished_at, r.id",
+    )
+    .bind(player_id)
+    .fetch_all(db)
+    .await?;
+    let (current_streak, best_streak) = streaks(&games.iter().map(|g| g.3).collect::<Vec<_>>());
+
+    let mut recent = Vec::with_capacity(RECENT_GAMES);
+    for (result_id, finished_at, player_count, won) in games.into_iter().rev().take(RECENT_GAMES) {
+        let teammates = sqlx::query_as::<_, (String,)>(
+            "SELECT p.name FROM game_result_players gp JOIN players p ON p.id = gp.player_id \
+             WHERE gp.result_id = ?1 AND gp.player_id <> ?2 ORDER BY gp.seat",
+        )
+        .bind(result_id)
+        .bind(player_id)
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .map(|(n,)| display_name(&n))
+        .collect();
+        recent.push(RecentGame { finished_at, player_count, won, teammates });
+    }
+    Ok(PlayerStats { name, by_size, current_streak, best_streak, recent })
+}
+
 /// Lower bound of the Wilson score interval for `wins` out of `games` at 95%.
 /// 0 for no games.
 pub fn wilson_lower_bound(wins: i64, games: i64) -> f64 {
@@ -434,6 +528,42 @@ pub async fn leaderboard(db: &SqlitePool) -> Result<Vec<Board>, sqlx::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaks_count_wins_in_a_row() {
+        assert_eq!(streaks(&[]), (0, 0));
+        assert_eq!(streaks(&[true, true, false, true]), (1, 2));
+        assert_eq!(streaks(&[false, true, true, true]), (3, 3));
+        assert_eq!(streaks(&[true, false]), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn stats_cover_only_this_players_games() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        for sql in [
+            "INSERT INTO players (id, secret_hash, name) VALUES (1, 'a', 'Ann'), (2, 'b', 'Bob'), (3, 'c', '')",
+            "INSERT INTO game_results (id, game_id, seed, player_count, won, finished_at) VALUES \
+             (1, 'G1', 1, 1, 1, '2026-12-01 10:00:00'), (2, 'G2', 1, 2, 0, '2026-12-02 10:00:00'), \
+             (3, 'G3', 1, 2, 1, '2026-12-03 10:00:00'), (4, 'G4', 1, 1, 1, '2026-12-04 10:00:00')",
+            "INSERT INTO game_result_players (result_id, player_id, seat) VALUES \
+             (1, 1, 0), (2, 1, 0), (2, 2, 1), (3, 3, 0), (3, 1, 1), (4, 2, 0)",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        let stats = player_stats(&db, 1).await.unwrap();
+        assert_eq!(stats.name, "Ann");
+        assert_eq!(
+            stats.by_size,
+            [SizeRecord { player_count: 1, games: 1, wins: 1 }, SizeRecord { player_count: 2, games: 2, wins: 1 }]
+        );
+        assert_eq!((stats.current_streak, stats.best_streak), (1, 1));
+        assert_eq!(stats.recent.len(), 3, "G4 was Bob's alone");
+        assert_eq!(stats.recent[0].finished_at, "2026-12-03 10:00:00", "newest first");
+        assert_eq!(stats.recent[0].teammates, [UNNAMED]);
+        assert_eq!(stats.recent[1].teammates, ["Bob"]);
+        assert!(stats.recent[2].teammates.is_empty(), "solo");
+    }
 
     #[test]
     fn wilson_matches_hand_worked_values() {
