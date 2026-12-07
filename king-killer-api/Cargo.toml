@@ -9,7 +9,7 @@ edition = "2024"
 axum = { version = "=0.8.9", features = ["ws", "macros"] }
 tokio = { version = "=1.54.1", features = ["full"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 sqlx = { version = "=0.9.1", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 tower-http = { version = "=0.7.1", features = ["fs"] }
 king-killer-core = { path = "../king-killer-core" }

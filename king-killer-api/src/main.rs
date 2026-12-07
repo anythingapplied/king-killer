@@ -69,6 +69,8 @@
 //!   never the person who just went. Replaces the fixed order and strict
 //!   rotation, which made every game look alike. Both draws come from the
 //!   deal's seed (`SEATING_SALT`); `Room::started` holds the bag.
+//! * 2026-12-05: `GET /api/profile/stats` returns the caller's own record
+//!   (see `profiles::player_stats`).
 //! * 2026-12-04: `backfill-results [--apply]` on the command line credits
 //!   games that finished before the leaderboard to profiles, then exits
 //!   (`backfill`). `--alias OLD=NEW` credits one name as another.
@@ -959,6 +961,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/game/{id}/push", post(set_push_subscription))
         .route("/api/push/key", get(push_key))
         .route("/api/leaderboard", get(get_leaderboard))
+        .route("/api/profile/stats", get(get_my_stats))
         .route("/api/profile/link-code", post(create_link_code_route))
         .route("/api/profile/link", post(redeem_link_route))
         .route("/api/ws/{id}", get(ws_handler))
@@ -1219,6 +1222,21 @@ async fn get_leaderboard(State(state): State<AppState>) -> Result<Json<Vec<profi
         tracing::error!("could not read the leaderboard: {error}");
         api_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "The leaderboard is unavailable right now")
     })
+}
+
+/// This browser's own record (`profiles::player_stats`). `null` for a
+/// browser with no profile yet - nothing to show, not an error. Read-only, so
+/// it needs no `X-Requested-With`; the cookie limits it to the caller's own.
+async fn get_my_stats(State(state): State<AppState>, jar: CookieJar) -> Result<Json<Option<profiles::PlayerStats>>, ApiErrorResponse> {
+    touch(&state.last_activity);
+    let internal = |error: sqlx::Error| {
+        tracing::error!("could not read a player's stats: {error}");
+        api_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Your stats are unavailable right now")
+    };
+    let Some(player_id) = profiles::find_profile(&state.db, &jar).await.map_err(internal)? else {
+        return Ok(Json(None));
+    };
+    profiles::player_stats(&state.db, player_id).await.map(|stats| Json(Some(stats))).map_err(internal)
 }
 
 #[tokio::main]
@@ -4571,6 +4589,24 @@ mod tests {
 
         let mut cookie_only = connect_with_cookie(addr, &created.id, &cookie).await;
         assert_eq!(recv(&mut cookie_only).await["payload"]["you"], 0, "the cookie now holds the seat");
+    }
+
+    #[tokio::test]
+    async fn my_stats_are_null_without_a_profile_and_mine_with_one() {
+        let state = test_state().await;
+        let (status, _, body) = http_with_cookie(&state, Request::get("/api/profile/stats").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.is_null(), "no profile yet: nothing to show");
+
+        let (_, jar) = profiles::profile_for(&state.db, CookieJar::default(), Some("Ann"), new_token).await.unwrap();
+        let cookie = format!("{}={}", profiles::PROFILE_COOKIE, jar.get(profiles::PROFILE_COOKIE).unwrap().value());
+        let mut req = Request::get("/api/profile/stats").body(Body::empty()).unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        let (status, _, body) = http_with_cookie(&state, req).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], "Ann");
+        assert_eq!(body["by_size"], serde_json::json!([]));
+        assert_eq!(body["best_streak"], 0);
     }
 
     // ---- Linking another device with a one-time code ----

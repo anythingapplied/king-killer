@@ -2,6 +2,7 @@
  * App.tsx - the main menu and the game screen.
  *
  * Changes:
+ * - 2026-12-05: My stats (personal record) from the main menu.
  * - 2026-12-05: "How to play" (Rules) from the main menu and the game's "?" button.
  */
 import React, { useState, useEffect } from 'react';
@@ -16,6 +17,7 @@ import Chat from './components/Chat';
 import ActionErrorToast from './components/ActionErrorToast';
 import Leaderboard from './components/Leaderboard';
 import LinkDevice from './components/LinkDevice';
+import MyStats from './components/MyStats';
 import Rules from './components/Rules';
 import { canRenderBoard } from './seatState';
 import { useMediaQuery } from './hooks/useMediaQuery';
@@ -67,6 +69,7 @@ const App: React.FC = () => {
     const [showNewGame, setShowNewGame] = useState(false);
     const [showLeaderboard, setShowLeaderboard] = useState(false);
     const [showLinkDevice, setShowLinkDevice] = useState(false);
+    const [showStats, setShowStats] = useState(false);
     const [showRules, setShowRules] = useState(false);
     const docked = useMediaQuery(DOCK_PANELS);
 
@@ -165,6 +168,13 @@ const App: React.FC = () => {
                     🏆 Leaderboard
                 </button>
                 <button
+                    onClick={() => setShowStats(true)}
+                    data-testid="my-stats-open"
+                    className="t-micro mt-3 text-slate-400 hover:text-slate-200 font-black uppercase tracking-widest"
+                >
+                    📊 My stats
+                </button>
+                <button
                     onClick={() => setShowLinkDevice(true)}
                     data-testid="link-device-open"
                     className="t-micro mt-3 text-slate-400 hover:text-slate-200 font-black uppercase tracking-widest"
@@ -180,6 +190,7 @@ const App: React.FC = () => {
                 </button>
                 <AnimatePresence>
                     {showLeaderboard && <Leaderboard key="board" onClose={() => setShowLeaderboard(false)} />}
+                    {showStats && <MyStats key="stats" onClose={() => setShowStats(false)} />}
                     {showLinkDevice && (
                         <LinkDevice key="link" onClose={() => setShowLinkDevice(false)} onLinked={setPlayerName} />
                     )}
