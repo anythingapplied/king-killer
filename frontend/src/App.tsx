@@ -2,6 +2,7 @@
  * App.tsx - the main menu and the game screen.
  *
  * Changes:
+ * - 2026-12-07: Daily challenge from the main menu; badge and board in a challenge game.
  * - 2026-12-07: Replays, from the game-over card and My stats.
  * - 2026-12-05: My stats (personal record) from the main menu.
  * - 2026-12-05: "How to play" (Rules) from the main menu and the game's "?" button.
@@ -20,6 +21,7 @@ import Leaderboard from './components/Leaderboard';
 import LinkDevice from './components/LinkDevice';
 import MyStats from './components/MyStats';
 import Replay from './components/Replay';
+import DailyChallenge from './components/DailyChallenge';
 import Rules from './components/Rules';
 import { canRenderBoard } from './seatState';
 import { useMediaQuery } from './hooks/useMediaQuery';
@@ -62,7 +64,7 @@ const App: React.FC = () => {
         defeatFlight, finishDefeatFlight, killingBlow, reconnecting, seatedPlayer, canYield, currentTierEnemies, muted, toggleMute, turnNotify, notifyPermission, toggleTurnNotify, soundBlocked, enableSound, homeScreenTip, closeHomeScreenTip, isSpectator, isHost, chat, sendChat, unreadChat, markChatRead, actionError, dismissActionError, canUndo, undoLastMove, undoNotice,
         sortedHand, currentDiscardValue, damageNeeded, isMyTurn, isSolo, discardRemaining, isImmuneWarning,
         namePromptFor, joinWithName, cancelNamePrompt,
-        replaySeed, createGame, joinGame, sendAction, toggleCard, chooseNextPlayer, copyId, exitToMenu, restartTable, startNewGame, renamePlayer
+        replaySeed, dailyDay, createGame, joinGame, sendAction, toggleCard, chooseNextPlayer, copyId, exitToMenu, restartTable, startNewGame, renamePlayer
     } = useGameLogic();
 
     const [showLog, setShowLog] = useState(false);
@@ -72,6 +74,8 @@ const App: React.FC = () => {
     const [showLeaderboard, setShowLeaderboard] = useState(false);
     const [showLinkDevice, setShowLinkDevice] = useState(false);
     const [showStats, setShowStats] = useState(false);
+    // Today's challenge, open on a table size; null when closed.
+    const [dailyOpen, setDailyOpen] = useState<number | null>(null);
     // The replay being watched: a room and one of its deals.
     const [replay, setReplay] = useState<{ gameId: string; seed: string } | null>(null);
     const [showRules, setShowRules] = useState(false);
@@ -165,6 +169,13 @@ const App: React.FC = () => {
                     />
                 </div>
                 <button
+                    onClick={() => setDailyOpen(1)}
+                    data-testid="daily-open"
+                    className="t-label mt-4 sm:mt-6 bg-amber-600 hover:bg-amber-500 border border-amber-400 text-white font-black px-6 py-3 rounded-full uppercase tracking-widest"
+                >
+                    📅 Daily challenge
+                </button>
+                <button
                     onClick={() => setShowLeaderboard(true)}
                     data-testid="leaderboard-open"
                     className="t-label mt-4 sm:mt-6 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-black px-6 py-3 rounded-full uppercase tracking-widest"
@@ -196,6 +207,9 @@ const App: React.FC = () => {
                     {showLeaderboard && <Leaderboard key="board" onClose={() => setShowLeaderboard(false)} />}
                     {showStats && <MyStats key="stats" onClose={() => setShowStats(false)} onReplay={(gameId, seed) => setReplay({ gameId, seed })} />}
                     {replay && <Replay key="replay" gameId={replay.gameId} seed={replay.seed} onClose={() => setReplay(null)} />}
+                    {dailyOpen !== null && (
+                        <DailyChallenge key="daily" onClose={() => setDailyOpen(null)} onPlay={(n) => { setDailyOpen(null); void createGame(n, true); }} />
+                    )}
                     {showLinkDevice && (
                         <LinkDevice key="link" onClose={() => setShowLinkDevice(false)} onLinked={setPlayerName} />
                     )}
@@ -242,6 +256,7 @@ const App: React.FC = () => {
             {/* HUD Row */}
             <HUD 
                 gameId={gameId}
+                dailyDay={dailyDay}
                 myPlayerId={myPlayerId}
                 gameState={localGameState}
                 roster={roster}
@@ -394,6 +409,9 @@ const App: React.FC = () => {
                             {isHost && (
                                 <button onClick={() => setShowNewGame(true)} className="t-label w-full bg-amber-600 hover:bg-amber-500 text-white font-black py-4 sm:py-6 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border-b-4 border-amber-800 uppercase tracking-widest mb-3 sm:mb-4">New Game</button>
                             )}
+                            {dailyDay && (
+                                <button onClick={() => setDailyOpen(localGameState.players.length)} data-testid="daily-board-open" className="t-label w-full bg-amber-700 hover:bg-amber-600 text-white font-black py-3 sm:py-4 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border border-amber-500 uppercase tracking-widest mb-3 sm:mb-4">📅 Today's board</button>
+                            )}
                             {replaySeed && gameId && (
                                 <button onClick={() => setReplay({ gameId, seed: replaySeed })} data-testid="replay-open" className="t-label w-full bg-slate-800 hover:bg-slate-700 text-slate-200 font-black py-3 sm:py-4 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border border-slate-600 uppercase tracking-widest mb-3 sm:mb-4">▶ Watch replay</button>
                             )}
@@ -407,6 +425,14 @@ const App: React.FC = () => {
             {/* After the game-over card in the DOM, so it opens on top of it. */}
             <AnimatePresence>
                 {replay && <Replay key="replay" gameId={replay.gameId} seed={replay.seed} onClose={() => setReplay(null)} />}
+                {dailyOpen !== null && (
+                    <DailyChallenge
+                        key="daily"
+                        initialPlayerCount={dailyOpen}
+                        onClose={() => setDailyOpen(null)}
+                        onPlay={(n) => { setDailyOpen(null); exitToMenu(); void createGame(n, true); }}
+                    />
+                )}
             </AnimatePresence>
             <AnimatePresence>
                 {showLeaderboard && (

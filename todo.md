@@ -26,6 +26,11 @@ open are now closed, and a couple that read as closed turned out to be partial.
 
 ## Done
 
+- [x] **Daily challenge** (2026-12-07). One deal per table size (solo to
+      4 players), the same for everyone, new at midnight UTC. Only a player's
+      first finish of each size counts; the board ranks wins, then fewest
+      turns, then finish time; streaks count days in a row. Today's seeds and
+      replays stay hidden until tomorrow.
 - [x] **Replays** (2026-12-07). A finished game can be watched move by move,
       every hand face up, from the game-over card and from My stats. Deals
       before this change have no starting state recorded, so they can't be.

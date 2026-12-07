@@ -3,6 +3,7 @@
  * local table and every action the page can send.
  *
  * Changes:
+ * - 2026-12-07: `createGame(n, daily)` and `dailyDay`, for the daily challenge.
  * - 2026-12-07: `replaySeed`, the finished deal's seed for its replay.
  */
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -131,6 +132,8 @@ export const useGameLogic = () => {
   const [undoSeat, setUndoSeat] = useState<number | null>(null);
   // The finished deal's seed, for its replay; null while a game runs.
   const [replaySeed, setReplaySeed] = useState<string | null>(null);
+  // The UTC day when this room's deal is that day's challenge.
+  const [dailyDay, setDailyDay] = useState<string | null>(null);
   const [undoNotice, setUndoNotice] = useState<{ id: number; player: number } | null>(null);
   const undoNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The most recent server-side rejection, e.g. "that combo isn't legal" or
@@ -491,6 +494,7 @@ export const useGameLogic = () => {
       setChat(payload.chat ?? []);
       setUndoSeat(payload.undo_seat ?? null);
       setReplaySeed(payload.replay_seed ?? null);
+      setDailyDay(payload.daily ?? null);
       // The server decides which seat this connection holds (from the cookie);
       // a re-deal can move it, so this always wins. Guarded so an older server
       // that omits the field doesn't wipe it.
@@ -643,12 +647,13 @@ export const useGameLogic = () => {
     return selectedIndices.some(idx => isSuitImmune(seatedPlayer?.hand[idx]?.suit, enemy));
   }, [selectedIndices, localGameState, seatedPlayer]);
 
-  const createGame = async (numPlayers: number) => {
+  /** Starts a room; `daily` deals today's challenge for that table size. */
+  const createGame = async (numPlayers: number, daily = false) => {
     const playerName = localStorage.getItem('kingkiller_player_name') || '';
     setChat([]); setChatSeenAt(0);
     let res: Response;
     try {
-      res = await apiPostJson('/api/game', { num_players: numPlayers, player_name: playerName || undefined });
+      res = await apiPostJson('/api/game', { num_players: numPlayers, player_name: playerName || undefined, daily });
     } catch (error) {
       alert(unreachableMessage(error));
       return;
@@ -926,7 +931,7 @@ export const useGameLogic = () => {
     // whether to show the button.
     canUndo: undoSeat !== null && undoSeat === myPlayerId && !isSpectator,
     undoLastMove: () => sendAction({ type: 'Undo' }),
-    replaySeed,
+    replaySeed, dailyDay,
     undoNotice,
     unreadChat: unreadCount(chat, chatSeenAt),
     markChatRead: () => setChatSeenAt(newestSeen(chat, chatSeenAt)),

@@ -138,6 +138,16 @@ adds it) so another site can't act with a visitor's cookie. See
 **Times are UTC.** SQLite's `CURRENT_TIMESTAMP` (stored rows) and the chat's
 epoch milliseconds; the page shows chat times in the viewer's local time.
 
+### The daily challenge
+
+Each UTC day gets one random seed per table size (`daily_seeds`), so everyone
+at that size plays the same deal. Only a player's first finish of a size
+counts (`daily_result_players` is unique on day, size and player), and a table
+is not recorded if anyone at it has already finished that size today. Only a
+room's first deal is the challenge; dealing again starts a normal game. The
+seed and the replay of today's deals stay hidden until the next day, so the
+deal can't be looked up. Code: `king-killer-api/src/daily.rs`.
+
 ## Security and data
 
 **What it holds** (Standards 4.7). Player names as typed, chat messages, the

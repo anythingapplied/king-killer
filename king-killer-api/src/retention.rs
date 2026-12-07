@@ -6,6 +6,8 @@
 //! | Rooms (`games`: members' names, chat, push subscriptions, game state) | `updated_at` - the last action in the room |
 //! | Action history (`game_history`) | `created_at`, and with its room |
 //! | Finished games (`game_results`, `game_result_players`) | `finished_at` |
+//! | Daily challenges (`daily_results`, `daily_result_players`) | `finished_at` |
+//! | Daily deals (`daily_seeds`) | `created_at` |
 //! | Player profiles (`players`: name, cookie hash) | `last_seen_at` (else `created_at`), once no kept result needs them |
 //! | Linked devices (`player_devices`) | with their profile |
 //! | Link codes (`link_codes`) | as soon as they expire (10 minutes) |
@@ -23,6 +25,8 @@
 //!   2026-11-27; before this nothing was ever deleted.
 //! * 2026-11-29: Also clears linked devices of removed profiles and expired
 //!   link codes.
+//! * 2026-12-07: Daily challenge results and deals, and a profile is kept
+//!   while a daily result needs it.
 
 use std::time::Duration;
 
@@ -79,9 +83,17 @@ pub async fn sweep(db: &SqlitePool, now: &str) -> Result<Swept, sqlx::Error> {
         .await?
         .rows_affected();
 
+    // Daily challenges the same way, and the day's deals with them.
+    sqlx::query("DELETE FROM daily_result_players WHERE result_id IN (SELECT id FROM daily_results WHERE finished_at < ?1)")
+        .bind(&cutoff)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM daily_results WHERE finished_at < ?1").bind(&cutoff).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM daily_seeds WHERE created_at < ?1").bind(&cutoff).execute(&mut *tx).await?;
+
     let players = sqlx::query(
         "DELETE FROM players WHERE COALESCE(last_seen_at, created_at) < ?1 \
-         AND id NOT IN (SELECT player_id FROM game_result_players)",
+         AND id NOT IN (SELECT player_id FROM game_result_players)          AND id NOT IN (SELECT player_id FROM daily_result_players)",
     )
     .bind(&cutoff)
     .execute(&mut *tx)
@@ -190,6 +202,24 @@ mod tests {
         // Player 1 (Quiet) was removed, so its device goes; Active's stays.
         assert_eq!(ids(&db, "SELECT secret_hash FROM player_devices").await, ["d3"]);
         assert_eq!(ids(&db, "SELECT code_hash FROM link_codes").await, ["live"]);
+    }
+
+    #[tokio::test]
+    async fn old_daily_challenges_go_and_a_kept_one_keeps_its_player() {
+        let db = db().await;
+        seed(&db).await;
+        exec(&db, &format!(
+            "INSERT INTO daily_seeds (day, player_count, seed, created_at) VALUES ('2023-01-01', 1, 1, '{OLD}'), ('2026-11-27', 1, 2, '{KEPT}')"
+        )).await;
+        exec(&db, &format!(
+            "INSERT INTO daily_results (id, day, player_count, game_id, won, turns, finished_at) VALUES              (20, '2023-01-01', 1, 'OLD001', 1, 30, '{OLD}'), (21, '2026-11-27', 1, 'NEW001', 0, 40, '{KEPT}')"
+        )).await;
+        // Player 4 (Legacy) would go, but holds a kept daily result.
+        exec(&db, "INSERT INTO daily_result_players (result_id, player_id, day, player_count, seat) VALUES                    (20, 1, '2023-01-01', 1, 0), (21, 4, '2026-11-27', 1, 0)").await;
+        sweep(&db, NOW).await.unwrap();
+        assert_eq!(ids(&db, "SELECT day FROM daily_seeds").await, ["2026-11-27"]);
+        assert_eq!(ids(&db, "SELECT day FROM daily_results").await, ["2026-11-27"]);
+        assert_eq!(ids(&db, "SELECT name FROM players ORDER BY id").await, ["Kept", "Active", "Legacy"]);
     }
 
     #[tokio::test]

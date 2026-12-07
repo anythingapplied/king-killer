@@ -257,6 +257,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         }
     }
 

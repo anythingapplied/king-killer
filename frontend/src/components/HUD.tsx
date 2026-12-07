@@ -3,6 +3,7 @@
  * buttons for the log, chat, rules and the rest.
  *
  * Changes:
+ * - 2026-12-07: "Daily" badge on a room playing the day's challenge.
  * - 2026-12-05: "?" button opens How to play.
  */
 import React, { useState, useRef } from 'react';
@@ -14,6 +15,8 @@ import { NO_AUTOFILL } from '../noAutofill';
 
 interface HUDProps {
     gameId: string;
+    /** Set when the room is playing that UTC day's challenge deal. */
+    dailyDay?: string | null;
     /** null when this connection holds no seat (an observer). */
     myPlayerId: number | null;
     gameState: GameState;
@@ -61,7 +64,7 @@ interface HUDProps {
 const SOLO_JESTER_SLOTS = 2;
 
 const HUD: React.FC<HUDProps> = ({ 
-    myPlayerId, gameState, roster, isSpectator, copySuccess, activeEffects, reconnecting, currentTierEnemies, muted, isHost, unreadChat, logOpen, chatOpen, canUndo, onUndoClick,
+    dailyDay, myPlayerId, gameState, roster, isSpectator, copySuccess, activeEffects, reconnecting, currentTierEnemies, muted, isHost, unreadChat, logOpen, chatOpen, canUndo, onUndoClick,
     onMenuClick, onToggleMute, onLogClick, onRulesClick, onChatClick, onCopyIdClick, onSoloJesterClick, onNewGameClick, onRename,
     turnNotify, notifyPermission, onToggleTurnNotify, soundBlocked, onEnableSound, homeScreenTip, onCloseHomeScreenTip,
 }) => {
@@ -186,6 +189,9 @@ const HUD: React.FC<HUDProps> = ({
                     <button onClick={startEditName} title="Click to change your name" className="t-label bg-blue-600 font-black px-3 sm:px-4 py-1 rounded-full border-2 border-slate-900 shadow-xl tracking-widest whitespace-nowrap truncate min-w-0 hover:bg-blue-500 transition-colors cursor-pointer">
                         {isSpectator ? '👁 ' : ''}{displayMyName}
                     </button>
+                )}
+                {dailyDay && (
+                    <span data-testid="daily-badge" title="Today's challenge: everyone gets this deal" className="t-micro font-black uppercase px-2 py-1 rounded-full border border-amber-600 bg-amber-900/40 text-amber-200 flex-shrink-0">📅 Daily</span>
                 )}
                 <button onClick={onCopyIdClick} className={`t-micro flex items-center gap-1 px-2 sm:px-3 py-1 rounded-full border font-mono whitespace-nowrap flex-shrink-0 transition-all ${copySuccess ? 'bg-green-900/40 border-green-500 text-green-300' : 'bg-slate-950 border-slate-800'}`}>
                     {copySuccess ? 'Copied!' : `🔗 Share`}

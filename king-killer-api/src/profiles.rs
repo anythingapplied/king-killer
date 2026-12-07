@@ -472,7 +472,8 @@ pub fn rank(rows: Vec<(Vec<String>, i64, i64)>, limit: usize) -> Vec<Standing> {
     standings
 }
 
-fn display_name(name: &str) -> String {
+/// A profile's name for display; a blank one reads "Unnamed player".
+pub fn display_name(name: &str) -> String {
     if name.trim().is_empty() { UNNAMED.to_string() } else { name.to_string() }
 }
 
