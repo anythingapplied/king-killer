@@ -16,6 +16,7 @@
 //! # Changes
 //!
 //! * 2026-12-07: Created.
+//! * 2026-12-07: `turns`, for ranking the daily challenge.
 
 use std::collections::HashMap;
 
@@ -114,6 +115,22 @@ pub fn build(rows: Vec<(String, String, i64)>) -> Replay {
     Replay::Ready(frames)
 }
 
+/// Turns taken in a replay: plays and yields that stood. An undo takes back
+/// the latest move still standing (moves that reveal nothing are the only
+/// ones that can be undone, and any other move clears what could be), so a
+/// stack of moves, popped on each undo, leaves exactly the moves that stood.
+pub fn turns(frames: &[Frame]) -> u32 {
+    let mut stood: Vec<&str> = Vec::new();
+    for frame in frames.iter().skip(1) {
+        if frame.action == "undo" {
+            stood.pop();
+        } else {
+            stood.push(&frame.action);
+        }
+    }
+    stood.iter().filter(|a| matches!(**a, "play_cards" | "yield")).count() as u32
+}
+
 /// How many entries at the end of `log` a move added. An undo restores an
 /// older log and appends one entry; the cap can drop entries from the front.
 fn new_entries(log: &[LogEntry], before_len: usize, before_last: Option<&LogEntry>) -> usize {
@@ -142,6 +159,7 @@ fn scratch_room(game: GameState) -> Room {
         push_subs: HashMap::new(),
         undo: Vec::new(),
         profiles: HashMap::new(),
+        daily: None,
     }
 }
 
@@ -211,6 +229,20 @@ mod tests {
                 assert_eq!(last.game.players[0].name, "Renamed", "a rename carries into later frames");
             }
         }
+    }
+
+    fn frame_of(action: &str) -> Frame {
+        Frame { action: action.into(), game: GameState::new_with_seed(1, 1) }
+    }
+
+    #[test]
+    fn turns_count_plays_and_yields_that_stood() {
+        let frames: Vec<Frame> = ["deal", "play_cards", "discard_cards", "play_cards", "undo", "yield", "use_solo_jester", "play_cards"]
+            .iter()
+            .map(|a| frame_of(a))
+            .collect();
+        assert_eq!(turns(&frames), 3, "the undone play doesn't count; discards and Jesters aren't turns");
+        assert_eq!(turns(&frames[..1]), 0);
     }
 
     #[test]

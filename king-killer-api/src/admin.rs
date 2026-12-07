@@ -120,6 +120,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: profiles.iter().map(|(t, p)| (t.to_string(), *p)).collect(),
+            daily: None,
         }
     }
 

@@ -2,6 +2,7 @@
  * types.ts - the shapes the server sends.
  *
  * Changes:
+ * - 2026-12-07: `daily` on a room playing the day's challenge.
  * - 2026-12-07: `replay_seed` on a finished room's snapshot.
  * - 2026-12-07: `seed` is a deal fingerprint and `rng` is blank; the server
  *   no longer sends either (they would reveal every shuffle).
@@ -99,6 +100,8 @@ export interface RoomSnapshot {
     undo_seat?: number | null;
     /** The deal's seed as text, for its replay - only once the game is over. */
     replay_seed?: string | null;
+    /** The UTC day, when this room is playing that day's challenge deal. */
+    daily?: string | null;
 }
 
 export type TurnPhase = 

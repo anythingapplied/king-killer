@@ -77,6 +77,9 @@
 //! * 2026-12-07: Replays. Each deal records its starting state (`record_deal`),
 //!   and `GET /api/game/{id}/replay/{seed}` rebuilds a finished deal move by
 //!   move (`replay`). A finished game's snapshot carries `replay_seed`.
+//! * 2026-12-07: Daily challenge (`daily`): create with `daily: true` for
+//!   today's deal, scored at the finish; `GET /api/daily` serves the boards.
+//!   Today's challenge never gives away its seed or replay.
 //! * 2026-12-04: `backfill-results [--apply]` on the command line credits
 //!   games that finished before the leaderboard to profiles, then exits
 //!   (`backfill`). `--alias OLD=NEW` credits one name as another.
@@ -84,6 +87,7 @@
 
 mod admin;
 mod backfill;
+mod daily;
 mod limits;
 mod profiles;
 mod push;
@@ -277,6 +281,10 @@ struct Room {
     /// clients.
     #[serde(default)]
     profiles: HashMap<String, i64>,
+    /// The UTC day whose challenge deal this room is playing (`daily`), or
+    /// `None` for an ordinary deal. A new deal in the room is an ordinary one.
+    #[serde(default)]
+    daily: Option<String>,
 }
 
 /// The game as it was just before `seat` made a move that revealed nothing.
@@ -347,6 +355,9 @@ struct RoomSnapshot {
     /// while it runs the seed would reveal every shuffle.
     #[serde(default)]
     replay_seed: Option<String>,
+    /// The day, when this is that day's challenge deal (see `daily`).
+    #[serde(default)]
+    daily: Option<String>,
 }
 
 /// Stand-in for a card the viewer is not entitled to see.
@@ -443,7 +454,11 @@ fn snapshot(room: &Room) -> RoomSnapshot {
         you: None,
         chat: room.chat.clone(),
         undo_seat: room.undo.last().map(|point| point.seat),
-        replay_seed: (room.game.status != GameStatus::InProgress).then(|| room.game.seed.to_string()),
+        // Today's challenge keeps its seed secret until the day is over: every
+        // table that day plays the same deal.
+        replay_seed: (room.game.status != GameStatus::InProgress && room.daily.as_deref() != Some(daily::today().as_str()))
+            .then(|| room.game.seed.to_string()),
+        daily: room.daily.clone(),
     }
 }
 
@@ -553,6 +568,8 @@ fn pick_starter(room: &mut Room, player_count: usize, previous: Option<&str>, rn
 /// room roster so returning players keep their identity across restarts.
 /// Members seated past the new player count automatically become spectators.
 fn deal_new_game(room: &mut Room, num_players: u32) {
+    // Only a room's first deal can be the day's challenge.
+    room.daily = None;
     let player_count = num_players.clamp(1, 4) as usize;
     let mut game = GameState::new(player_count as u32);
     // Seating and the starter come from the deal's own seed, so a deal is
@@ -847,6 +864,7 @@ async fn load_rooms(db: &SqlitePool) -> HashMap<String, Room> {
                     push_subs: HashMap::new(),
                     undo: Vec::new(),
                     profiles: HashMap::new(),
+                    daily: None,
                 },
             );
         } else {
@@ -1008,6 +1026,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/game/{id}/replay/{seed}", get(get_replay))
         .route("/api/push/key", get(push_key))
         .route("/api/leaderboard", get(get_leaderboard))
+        .route("/api/daily", get(get_daily))
         .route("/api/profile/stats", get(get_my_stats))
         .route("/api/profile/link-code", post(create_link_code_route))
         .route("/api/profile/link", post(redeem_link_route))
@@ -1170,6 +1189,13 @@ async fn sync_profiles(db: &SqlitePool, room: &Room, action: &GameAction, sender
     {
         tracing::error!(room_id = %room.id, "could not record a finished game: {error}");
     }
+    if was_running
+        && room.game.status != GameStatus::InProgress
+        && let Some(day) = &room.daily
+        && let Err(error) = daily::record(db, day, &room.id, &room.game, &seat_profiles(room)).await
+    {
+        tracing::error!(room_id = %room.id, "could not score a daily challenge: {error}");
+    }
 }
 
 #[derive(Serialize, Debug)]
@@ -1296,6 +1322,13 @@ async fn get_replay(
     touch(&state.last_activity);
     // Seeds are u64; they travel as text so JavaScript can't round them.
     let seed: u64 = seed.parse().map_err(|_| api_error(StatusCode::BAD_REQUEST, "That isn't a game number"))?;
+    let internal = |error: sqlx::Error| {
+        tracing::error!(room_id = %id, "could not load a replay: {error}");
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Replays are unavailable right now")
+    };
+    if daily::hidden_today(&state.db, seed).await.map_err(internal)? {
+        return Err(api_error(StatusCode::CONFLICT, "Today's challenge replays open tomorrow"));
+    }
     match replay::load(&state.db, &id.to_uppercase(), seed).await {
         Ok(replay::Replay::Ready(frames)) => Ok(Json(frames)),
         Ok(replay::Replay::NotFinished) => Err(api_error(StatusCode::CONFLICT, "The replay opens once this game is over")),
@@ -1306,6 +1339,30 @@ async fn get_replay(
             Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, "Replays are unavailable right now"))
         }
     }
+}
+
+#[derive(Serialize)]
+struct DailyResponse {
+    day: String,
+    boards: Vec<daily::Board>,
+    /// The caller's own day and streak; `None` without a profile.
+    mine: Option<daily::Mine>,
+}
+
+/// `GET /api/daily`: today's challenge boards, and how the caller is doing.
+async fn get_daily(State(state): State<AppState>, jar: CookieJar) -> Result<Json<DailyResponse>, ApiErrorResponse> {
+    touch(&state.last_activity);
+    let internal = |error: sqlx::Error| {
+        tracing::error!("could not read the daily challenge: {error}");
+        api_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Today's challenge is unavailable right now")
+    };
+    let day = daily::today();
+    let boards = daily::boards(&state.db, &day).await.map_err(internal)?;
+    let mine = match profiles::find_profile(&state.db, &jar).await.map_err(internal)? {
+        Some(player) => Some(daily::mine(&state.db, player, &day).await.map_err(internal)?),
+        None => None,
+    };
+    Ok(Json(DailyResponse { day, boards, mine }))
 }
 
 #[tokio::main]
@@ -1441,6 +1498,9 @@ async fn main() {
 struct CreateGameRequest {
     num_players: u32,
     player_name: Option<String>,
+    /// Deal today's challenge for this table size instead of a random game.
+    #[serde(default)]
+    daily: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -1531,7 +1591,17 @@ async fn create_game(
     }
 
     // Already validated above; num_players is known to be 1-4 here.
-    let mut game = GameState::new(payload.num_players);
+    let daily_day = payload.daily.then(daily::today);
+    let mut game = match &daily_day {
+        Some(day) => {
+            let seed = daily::seed_for(&state.db, day, payload.num_players).await.map_err(|error| {
+                tracing::error!("could not read today's challenge: {error}");
+                api_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Today's challenge is unavailable right now")
+            })?;
+            GameState::new_with_seed(seed, payload.num_players)
+        }
+        None => GameState::new(payload.num_players),
+    };
     let mut members = Vec::new();
     if let Some(name) = &payload.player_name {
         if let Some(player) = game.players.first_mut() {
@@ -1561,6 +1631,7 @@ async fn create_game(
         push_subs: HashMap::new(),
         undo: Vec::new(),
         profiles: HashMap::new(),
+        daily: daily_day,
     };
     state.rooms.write().unwrap().insert(id.clone(), room.clone());
     persist_room(&state.db, &room).await;
@@ -2227,6 +2298,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
 
         persist_room(&pool, &room).await;
@@ -2307,6 +2379,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
         persist_room(&pool, &good).await;
 
@@ -2338,6 +2411,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
 
         let (bob, bob_player, _) = claim_seat(&mut room, Some("Bob".to_string()));
@@ -2373,6 +2447,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         }
     }
 
@@ -2498,7 +2573,7 @@ mod tests {
     #[tokio::test]
     async fn creating_a_room_records_who_goes_first() {
         let state = test_state().await;
-        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 3, player_name: None }))
+        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 3, player_name: None, daily: false }))
             .await
             .unwrap()
             .0;
@@ -2533,7 +2608,7 @@ mod tests {
     #[tokio::test]
     async fn create_game_rejects_a_bad_player_count_with_a_reason() {
         let state = test_state().await;
-        let payload = CreateGameRequest { num_players: 0, player_name: None };
+        let payload = CreateGameRequest { num_players: 0, player_name: None, daily: false };
         let err = create_game(State(state), Json(payload)).await.unwrap_err();
         assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);
         assert!(err.1.0.message.contains('0'), "the offending value appears in the message");
@@ -2542,7 +2617,7 @@ mod tests {
     #[tokio::test]
     async fn create_game_rejects_five_players_too() {
         let state = test_state().await;
-        let payload = CreateGameRequest { num_players: 5, player_name: None };
+        let payload = CreateGameRequest { num_players: 5, player_name: None, daily: false };
         let err = create_game(State(state), Json(payload)).await.unwrap_err();
         assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);
     }
@@ -2551,7 +2626,7 @@ mod tests {
     async fn create_game_succeeds_for_every_valid_player_count() {
         for n in 1..=4u32 {
             let state = test_state().await;
-            let payload = CreateGameRequest { num_players: n, player_name: None };
+            let payload = CreateGameRequest { num_players: n, player_name: None, daily: false };
             let response = create_game(State(state), Json(payload)).await.unwrap();
             assert_eq!(response.0.state.game.players.len(), n as usize);
         }
@@ -2579,7 +2654,7 @@ mod tests {
     #[tokio::test]
     async fn join_a_real_game_succeeds_and_issues_a_token() {
         let state = test_state().await;
-        let create_payload = CreateGameRequest { num_players: 2, player_name: None };
+        let create_payload = CreateGameRequest { num_players: 2, player_name: None, daily: false };
         let created = create_game(State(state.clone()), Json(create_payload)).await.unwrap();
 
         let join_payload = JoinRequest { name: Some("Newcomer".to_string()) };
@@ -2612,6 +2687,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
 
         deal_new_game(&mut room, 2);
@@ -2646,6 +2722,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
         room.push_chat(1, "said by Early");
         room.push_chat(2, "said by Newest");
@@ -2684,6 +2761,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
 
         deal_new_game(&mut room, 2);
@@ -2725,6 +2803,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
         for _ in 0..4 {
             claim_seat(&mut room, None);
@@ -2751,6 +2830,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         })
         .await;
         let game = GameState::new(2);
@@ -2778,6 +2858,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
 
         let (alice_seat, _, alice_token) = claim_seat(&mut room, Some("Alice".to_string()));
@@ -2816,6 +2897,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
 
         deal_new_game(&mut room, 3);
@@ -2844,6 +2926,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         }
     }
 
@@ -2894,6 +2977,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
         let mut issued = Vec::new();
         for name in ["a", "b", "c", "d"] {
@@ -2921,6 +3005,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         }
     }
 
@@ -2963,6 +3048,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
         let (seat, is_player, _) = claim_seat(&mut room, Some("Dave".to_string()));
         assert!(is_player);
@@ -3113,6 +3199,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
         room.push_chat(0, "hello");
         room
@@ -3314,6 +3401,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         }
     }
 
@@ -3556,7 +3644,7 @@ mod tests {
 
     /// A 2-player room with both seats claimed; returns (id, host token, joiner token).
     async fn two_seat_room(state: &AppState) -> (String, String, String) {
-        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 2, player_name: Some("Alice".into()) }))
+        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 2, player_name: Some("Alice".into()), daily: false }))
             .await
             .unwrap()
             .0;
@@ -3587,7 +3675,7 @@ mod tests {
         // The reported bug: the host's roster read "P2 P3 P4" after named
         // players joined, because a join was saved but never sent out.
         let state = test_state().await;
-        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 3, player_name: Some("Alice".into()) }))
+        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 3, player_name: Some("Alice".into()), daily: false }))
             .await
             .unwrap()
             .0;
@@ -3729,6 +3817,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
 
         deal_new_game(&mut room, 3);
@@ -3760,6 +3849,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
         deal_new_game(&mut room, 2);
         let seat_of = |name: &str| room.members.iter().find(|m| m.name == name).unwrap().seat;
@@ -3772,7 +3862,7 @@ mod tests {
         // End to end over real sockets: four joins, one of which never
         // connects, then the host re-deals for three.
         let state = test_state().await;
-        let host = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 4, player_name: Some("Host".into()) }))
+        let host = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 4, player_name: Some("Host".into()), daily: false }))
             .await
             .unwrap()
             .0;
@@ -3839,7 +3929,7 @@ mod tests {
         // authorized as - whoever inherited its *old* seat number. Dana starts
         // in seat 3, which a 3-player re-deal is guaranteed to take from her.
         let state = test_state().await;
-        let host = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 4, player_name: Some("Host".into()) }))
+        let host = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 4, player_name: Some("Host".into()), daily: false }))
             .await
             .unwrap()
             .0;
@@ -3924,6 +4014,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
         let (_, _, sub) = push::tests::subscribed_browser("https://fcm.googleapis.com/fcm/send/bob");
         room.push_subs.insert("tb".to_string(), sub);
@@ -4339,7 +4430,7 @@ mod tests {
     /// A solo room whose one play wins the game: the last enemy has 1 health
     /// left and Alice holds a 5 of Hearts. Alice is linked to a profile.
     async fn one_play_from_winning(state: &AppState) -> (String, String) {
-        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 1, player_name: Some("Alice".into()) }))
+        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 1, player_name: Some("Alice".into()), daily: false }))
             .await
             .unwrap()
             .0;
@@ -4436,7 +4527,7 @@ mod tests {
     #[tokio::test]
     async fn a_member_from_before_profiles_is_linked_when_their_cookie_arrives() {
         let state = test_state().await;
-        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 1, player_name: None }))
+        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 1, player_name: None, daily: false }))
             .await
             .unwrap()
             .0;
@@ -4445,7 +4536,7 @@ mod tests {
         assert_eq!(state.rooms.read().unwrap()[&created.id].profiles.get(&created.token), Some(&1));
 
         // No cookie, nothing to link - and no profile is invented.
-        let other = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 1, player_name: None }))
+        let other = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 1, player_name: None, daily: false }))
             .await
             .unwrap()
             .0;
@@ -4646,7 +4737,7 @@ mod tests {
         // use it once; that links its member to the cookie, after which the
         // cookie alone is enough.
         let state = test_state().await;
-        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 2, player_name: Some("Old".into()) }))
+        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 2, player_name: Some("Old".into()), daily: false }))
             .await
             .unwrap()
             .0;
@@ -4695,6 +4786,7 @@ mod tests {
             push_subs: HashMap::new(),
             undo: Vec::new(),
             profiles: HashMap::new(),
+            daily: None,
         };
         for seat in [Some(0), None] {
             let view = redact_for(&snapshot(&room), seat);
@@ -4712,6 +4804,45 @@ mod tests {
         finished.game.status = GameStatus::Won;
         let view = redact_for(&snapshot(&finished), Some(0));
         assert_eq!(view.replay_seed, Some(room.game.seed.to_string()), "a finished game can be replayed");
+    }
+
+    #[tokio::test]
+    async fn todays_challenge_deals_alike_and_keeps_its_seed_secret() {
+        let state = test_state().await;
+        let daily = |n| CreateGameRequest { num_players: n, player_name: None, daily: true };
+        let a = create_game(State(state.clone()), Json(daily(1))).await.unwrap().0;
+        let b = create_game(State(state.clone()), Json(daily(1))).await.unwrap().0;
+        let plain = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 1, player_name: None, daily: false })).await.unwrap().0;
+        let seed_of = |id: &str| state.rooms.read().unwrap()[id].game.seed;
+        assert_eq!(seed_of(&a.id), seed_of(&b.id), "every table gets today's deal");
+        assert_ne!(seed_of(&plain.id), seed_of(&a.id));
+        assert_eq!(a.state.daily.as_deref(), Some(daily::today().as_str()));
+        assert_eq!(plain.state.daily, None);
+
+        // Finished: still no seed to give away, and no replay until tomorrow.
+        let finished = {
+            let mut rooms = state.rooms.write().unwrap();
+            let room = rooms.get_mut(&a.id).unwrap();
+            room.game.status = GameStatus::Won;
+            redact_for(&snapshot(room), Some(0))
+        };
+        assert_eq!(finished.replay_seed, None);
+        let (status, body) = http(&state, Request::get(format!("/api/game/{}/replay/{}", a.id, seed_of(&a.id))).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+        // A new deal in the room is an ordinary game.
+        {
+            let mut rooms = state.rooms.write().unwrap();
+            let room = rooms.get_mut(&a.id).unwrap();
+            deal_new_game(room, 1);
+            assert_eq!(room.daily, None);
+        }
+
+        let (status, body) = http(&state, Request::get("/api/daily").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["day"], daily::today());
+        assert_eq!(body["boards"].as_array().unwrap().len(), 4);
+        assert!(body["mine"].is_null(), "no profile, nothing of mine");
     }
 
     // ---- Linking another device with a one-time code ----
