@@ -1,3 +1,10 @@
+/**
+ * types.ts - the shapes the server sends.
+ *
+ * Changes:
+ * - 2026-12-07: `seed` is a deal fingerprint and `rng` is blank; the server
+ *   no longer sends either (they would reveal every shuffle).
+ */
 export type Suit = 'Hearts' | 'Diamonds' | 'Clubs' | 'Spades';
 export type SuitType = Suit;
 
@@ -106,7 +113,10 @@ export type EnemyFate = 'Tavern' | 'Discard';
 
 export interface GameState {
     version: number;
+    /** A fingerprint of the deal, not its seed: the server never sends the
+     *  seed (it would reveal every shuffle). Changes when a new deal starts. */
     seed: number;
+    /** Always blank in what the server sends. */
     rng: { state: number };
     players: Player[];
     current_player_index: number;
