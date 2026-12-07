@@ -65,6 +65,13 @@ stores. All randomness goes through `GameRng`. **Any change to the rules or to
 the RNG must bump `RULES_VERSION`** in `king-killer-core/src/lib.rs`, or stored
 histories will silently replay into a different game.
 
+Replays depend on this. Each deal's starting state is stored as a `deal` row
+in `game_history`, and `GET /api/game/{id}/replay/{seed}` runs the rows after
+it through the server's own `apply_action` (`king-killer-api/src/replay.rs`).
+A replay is served only once the game is over, and a finished room's snapshot
+carries `replay_seed` for it. The live seed itself never reaches a client: it
+would reveal every shuffle.
+
 **Undo restores a snapshot; it doesn't reverse the move.** `Room::undo` keeps
 the whole `GameState` from before each move that revealed nothing (RNG
 included, so a replayed Hearts heal shuffles the same way). A move that puts

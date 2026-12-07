@@ -26,6 +26,10 @@ open are now closed, and a couple that read as closed turned out to be partial.
 
 ## Done
 
+- [x] **Replays** (2026-12-07). A finished game can be watched move by move,
+      every hand face up, from the game-over card and from My stats. Deals
+      before this change have no starting state recorded, so they can't be.
+
 ### Rules engine
 
 - [x] **Suit power order**: Hearts always resolves before Diamonds. The old

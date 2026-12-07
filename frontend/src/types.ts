@@ -2,6 +2,7 @@
  * types.ts - the shapes the server sends.
  *
  * Changes:
+ * - 2026-12-07: `replay_seed` on a finished room's snapshot.
  * - 2026-12-07: `seed` is a deal fingerprint and `rng` is blank; the server
  *   no longer sends either (they would reveal every shuffle).
  */
@@ -96,6 +97,8 @@ export interface RoomSnapshot {
     /** The seat that may take its last move back right now, if any. Sent to
      *  everyone so the table can see an undo is possible. */
     undo_seat?: number | null;
+    /** The deal's seed as text, for its replay - only once the game is over. */
+    replay_seed?: string | null;
 }
 
 export type TurnPhase = 

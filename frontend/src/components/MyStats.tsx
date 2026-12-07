@@ -7,6 +7,7 @@
  * request if it closes first (Standards 16.4).
  *
  * Changes:
+ * - 2026-12-07: Each latest game has a replay button.
  * - 2026-12-05: Created.
  */
 import React, { useEffect, useState } from 'react';
@@ -15,6 +16,8 @@ import { fetchMyStats, shortDate, sizeLabel, totals, winPercent, type PlayerStat
 
 interface MyStatsProps {
     onClose: () => void;
+    /** Opens one of the latest games' replay. */
+    onReplay: (gameId: string, seed: string) => void;
 }
 
 type Load = { state: 'loading' } | { state: 'error'; message: string } | { state: 'ready'; stats: PlayerStats | null };
@@ -30,7 +33,7 @@ const Tile: React.FC<{ label: string; value: string | number; hint: string }> = 
     </div>
 );
 
-const MyStats: React.FC<MyStatsProps> = ({ onClose }) => {
+const MyStats: React.FC<MyStatsProps> = ({ onClose, onReplay }) => {
     const [load, setLoad] = useState<Load>({ state: 'loading' });
 
     useEffect(() => {
@@ -86,6 +89,15 @@ const MyStats: React.FC<MyStatsProps> = ({ onClose }) => {
                                     {g.teammates.length ? `with ${g.teammates.join(', ')}` : sizeLabel(g.player_count)}
                                 </span>
                                 <span className="t-micro text-slate-500 shrink-0">{shortDate(g.finished_at)}</span>
+                                <button
+                                    onClick={() => onReplay(g.game_id, g.seed)}
+                                    title="Watch the replay"
+                                    aria-label="Watch the replay"
+                                    data-testid="my-stats-replay"
+                                    className="t-micro font-black bg-slate-700 hover:bg-slate-600 rounded-full border border-slate-600 px-2 py-0.5 shrink-0"
+                                >
+                                    ▶
+                                </button>
                             </li>
                         ))}
                     </ol>

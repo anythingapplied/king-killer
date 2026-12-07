@@ -7,6 +7,7 @@
  * `player_stats`).
  *
  * Changes:
+ * - 2026-12-07: Recent games carry their room and seed, for replays.
  * - 2026-12-05: Created, for personal stats.
  */
 import { apiFetch } from './api';
@@ -18,6 +19,9 @@ export interface SizeRecord {
 }
 
 export interface RecentGame {
+    /** The room and deal, for the replay. The seed is text (64-bit). */
+    game_id: string;
+    seed: string;
     /** UTC, "YYYY-MM-DD HH:MM:SS". */
     finished_at: string;
     player_count: number;
@@ -51,7 +55,7 @@ const isSize = (v: unknown): v is SizeRecord => {
 
 const isRecent = (v: unknown): v is RecentGame => {
     const g = v as RecentGame;
-    return !!g && typeof g.finished_at === 'string' && typeof g.player_count === 'number'
+    return !!g && typeof g.game_id === 'string' && typeof g.seed === 'string' && typeof g.finished_at === 'string' && typeof g.player_count === 'number'
         && typeof g.won === 'boolean' && Array.isArray(g.teammates) && g.teammates.every(t => typeof t === 'string');
 };
 
