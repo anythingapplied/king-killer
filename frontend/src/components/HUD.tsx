@@ -1,3 +1,10 @@
+/**
+ * HUD.tsx - the bar above the board: room, enemy, decks, players and the
+ * buttons for the log, chat, rules and the rest.
+ *
+ * Changes:
+ * - 2026-12-05: "?" button opens How to play.
+ */
 import React, { useState, useRef } from 'react';
 import type { GameState, CombatEffect, RoomMember } from '../types';
 import Card from '../Card';
@@ -20,6 +27,8 @@ interface HUDProps {
     onMenuClick: () => void;
     onToggleMute: () => void;
     onLogClick: () => void;
+    /** Opens "How to play". */
+    onRulesClick: () => void;
     onChatClick: () => void;
     /** Which panels are open, so their toggles can show it. */
     logOpen: boolean;
@@ -53,7 +62,7 @@ const SOLO_JESTER_SLOTS = 2;
 
 const HUD: React.FC<HUDProps> = ({ 
     myPlayerId, gameState, roster, isSpectator, copySuccess, activeEffects, reconnecting, currentTierEnemies, muted, isHost, unreadChat, logOpen, chatOpen, canUndo, onUndoClick,
-    onMenuClick, onToggleMute, onLogClick, onChatClick, onCopyIdClick, onSoloJesterClick, onNewGameClick, onRename,
+    onMenuClick, onToggleMute, onLogClick, onRulesClick, onChatClick, onCopyIdClick, onSoloJesterClick, onNewGameClick, onRename,
     turnNotify, notifyPermission, onToggleTurnNotify, soundBlocked, onEnableSound, homeScreenTip, onCloseHomeScreenTip,
 }) => {
     const isSolo = gameState.players.length === 1;
@@ -108,6 +117,7 @@ const HUD: React.FC<HUDProps> = ({
                     {/* On wide screens the panels dock beside the board and stay
                         open while you play, so these toggle, and show when on. */}
                     <button onClick={onLogClick} title={logOpen ? 'Hide the game log' : 'Show the game log'} aria-label="Game log" aria-pressed={logOpen} data-testid="log-toggle" className={`t-micro font-black px-2 py-1 rounded-full border shadow leading-none ${logOpen ? 'bg-blue-700 border-blue-500 hover:bg-blue-600' : 'bg-slate-700 border-slate-600 hover:bg-slate-600'}`}>📜</button>
+                    <button onClick={onRulesClick} title="How to play" aria-label="How to play" data-testid="rules-toggle" className="t-micro font-black px-2 py-1 rounded-full border shadow leading-none bg-slate-700 border-slate-600 hover:bg-slate-600">?</button>
                     <button onClick={onChatClick} title={chatOpen ? 'Hide chat' : 'Open chat'} aria-label={unreadChat > 0 ? `Chat, ${unreadChat} unread` : 'Chat'} aria-pressed={chatOpen} data-testid="chat-toggle" className={`t-micro font-black px-2 py-1 rounded-full border shadow leading-none relative ${chatOpen ? 'bg-blue-700 border-blue-500 hover:bg-blue-600' : 'bg-slate-700 border-slate-600 hover:bg-slate-600'}`}>
                         💬
                         {unreadChat > 0 && (
