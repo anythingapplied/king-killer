@@ -71,6 +71,9 @@
 //!   deal's seed (`SEATING_SALT`); `Room::started` holds the bag.
 //! * 2026-12-05: `GET /api/profile/stats` returns the caller's own record
 //!   (see `profiles::player_stats`).
+//! * 2026-12-07: Snapshots no longer carry the deal's seed or RNG state, which
+//!   let a client rebuild the deck order and every hidden hand. `seed` is now
+//!   a one-way fingerprint of it (`deal_fingerprint`) and `rng` is blank.
 //! * 2026-12-04: `backfill-results [--apply]` on the command line credits
 //!   games that finished before the leaderboard to profiles, then exits
 //!   (`backfill`). `--alias OLD=NEW` credits one name as another.
@@ -393,7 +396,24 @@ fn redact_for(snapshot: &RoomSnapshot, seat: Option<usize>) -> RoomSnapshot {
     // shows the count (every discard is still in the game log).
     view.game.discard_pile = (0..view.game.discard_pile.len()).map(face_down).collect();
 
+    // The seed and the RNG state reproduce every shuffle: with them a client
+    // could rebuild the deck order and every hidden hand. The page only uses
+    // `seed` to notice a new deal, so it gets a one-way fingerprint instead.
+    view.game.seed = deal_fingerprint(view.game.seed);
+    view.game.rng = GameRng::default();
+
     view
+}
+
+/// Stands in for a deal's seed in what clients see: the same for one deal,
+/// different between deals, and no help in recovering the seed (SHA-256).
+/// Kept under 2^53 so JavaScript reads it exactly.
+fn deal_fingerprint(seed: u64) -> u64 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(seed.to_le_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    u64::from_le_bytes(first) >> 11
 }
 
 fn snapshot(room: &Room) -> RoomSnapshot {
@@ -4607,6 +4627,32 @@ mod tests {
         assert_eq!(body["name"], "Ann");
         assert_eq!(body["by_size"], serde_json::json!([]));
         assert_eq!(body["best_streak"], 0);
+    }
+
+    #[test]
+    fn snapshots_hide_the_seed_and_rng() {
+        let room = Room {
+            id: "R".into(),
+            members: Vec::new(),
+            game: GameState::new(2),
+            chat: Vec::new(),
+            live: HashMap::new(),
+            last_starter: None,
+            started: Vec::new(),
+            push_subs: HashMap::new(),
+            undo: Vec::new(),
+            profiles: HashMap::new(),
+        };
+        for seat in [Some(0), None] {
+            let view = redact_for(&snapshot(&room), seat);
+            assert_ne!(view.game.seed, room.game.seed);
+            assert_eq!(view.game.seed, deal_fingerprint(room.game.seed), "stable for the deal");
+            assert!(view.game.seed < (1 << 53), "exact in JavaScript");
+            assert_eq!(view.game.rng, GameRng::default());
+            let text = serde_json::to_string(&view).unwrap();
+            assert!(!text.contains(&room.game.seed.to_string()), "the seed appears nowhere");
+        }
+        assert_ne!(deal_fingerprint(1), deal_fingerprint(2));
     }
 
     // ---- Linking another device with a one-time code ----

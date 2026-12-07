@@ -159,7 +159,7 @@ app down if needed) but keep the logs and data that show what happened.
 |---|---|
 | Acting as another player (spoofing) | The seat comes from the browser's `HttpOnly` profile cookie, which page scripts can't read; nothing identifying is ever taken from a message body. |
 | Another site acting with a player's cookie (CSRF) | Every POST needs `X-Requested-With`; there is no CORS, so no other origin can add it. |
-| Seeing hidden cards (information disclosure) | Each connection gets a view redacted for its own seat: other hands, the Tavern order, the castle order and the discard pile are hidden. |
+| Seeing hidden cards (information disclosure) | Each connection gets a view redacted for its own seat: other hands, the Tavern order, the castle order and the discard pile are hidden, and so are the deal's seed and RNG state, which would reproduce every shuffle (`seed` becomes a one-way fingerprint). |
 | Script injection (tampering) | React escapes everything shown; the Content-Security-Policy allows only this origin's scripts and nothing inline. |
 | Flooding rooms or seats (denial of service) | Per-client rate limits on create and join; 16 KiB WebSocket messages; capped chat and logs. |
 | Reading the database (disclosure) | Profile cookies are stored only as SHA-256 hashes; seat tokens never leave the server at all. |
