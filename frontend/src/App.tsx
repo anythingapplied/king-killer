@@ -1,3 +1,9 @@
+/**
+ * App.tsx - the main menu and the game screen.
+ *
+ * Changes:
+ * - 2026-12-05: "How to play" (Rules) from the main menu and the game's "?" button.
+ */
 import React, { useState, useEffect } from 'react';
 import { useGameLogic, type DefeatFlight } from './hooks/useGameLogic';
 import HUD from './components/HUD';
@@ -10,6 +16,7 @@ import Chat from './components/Chat';
 import ActionErrorToast from './components/ActionErrorToast';
 import Leaderboard from './components/Leaderboard';
 import LinkDevice from './components/LinkDevice';
+import Rules from './components/Rules';
 import { canRenderBoard } from './seatState';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { undoneBy } from './undo';
@@ -60,6 +67,7 @@ const App: React.FC = () => {
     const [showNewGame, setShowNewGame] = useState(false);
     const [showLeaderboard, setShowLeaderboard] = useState(false);
     const [showLinkDevice, setShowLinkDevice] = useState(false);
+    const [showRules, setShowRules] = useState(false);
     const docked = useMediaQuery(DOCK_PANELS);
 
     useEffect(() => {
@@ -163,11 +171,19 @@ const App: React.FC = () => {
                 >
                     🔗 Link a device
                 </button>
+                <button
+                    onClick={() => setShowRules(true)}
+                    data-testid="rules-open"
+                    className="t-micro mt-3 text-slate-400 hover:text-slate-200 font-black uppercase tracking-widest"
+                >
+                    ❓ How to play
+                </button>
                 <AnimatePresence>
                     {showLeaderboard && <Leaderboard key="board" onClose={() => setShowLeaderboard(false)} />}
                     {showLinkDevice && (
                         <LinkDevice key="link" onClose={() => setShowLinkDevice(false)} onLinked={setPlayerName} />
                     )}
+                    {showRules && <Rules key="rules" onClose={() => setShowRules(false)} />}
                 </AnimatePresence>
             </div>
         );
@@ -223,6 +239,7 @@ const App: React.FC = () => {
                 onMenuClick={() => exitToMenu()}
                 onToggleMute={toggleMute}
                 onLogClick={() => setShowLog(v => !v)}
+                onRulesClick={() => setShowRules(true)}
                 onChatClick={() => setShowChat(v => !v)}
                 logOpen={showLog}
                 chatOpen={showChat}
@@ -330,6 +347,10 @@ const App: React.FC = () => {
 
             <AnimatePresence>
                 {!docked && showChat && chatPanel}
+            </AnimatePresence>
+
+            <AnimatePresence>
+                {showRules && <Rules key="rules" onClose={() => setShowRules(false)} />}
             </AnimatePresence>
 
             {/* Global Overlays */}
