@@ -2,6 +2,7 @@
  * App.tsx - the main menu and the game screen.
  *
  * Changes:
+ * - 2026-12-07: Replays, from the game-over card and My stats.
  * - 2026-12-05: My stats (personal record) from the main menu.
  * - 2026-12-05: "How to play" (Rules) from the main menu and the game's "?" button.
  */
@@ -18,6 +19,7 @@ import ActionErrorToast from './components/ActionErrorToast';
 import Leaderboard from './components/Leaderboard';
 import LinkDevice from './components/LinkDevice';
 import MyStats from './components/MyStats';
+import Replay from './components/Replay';
 import Rules from './components/Rules';
 import { canRenderBoard } from './seatState';
 import { useMediaQuery } from './hooks/useMediaQuery';
@@ -60,7 +62,7 @@ const App: React.FC = () => {
         defeatFlight, finishDefeatFlight, killingBlow, reconnecting, seatedPlayer, canYield, currentTierEnemies, muted, toggleMute, turnNotify, notifyPermission, toggleTurnNotify, soundBlocked, enableSound, homeScreenTip, closeHomeScreenTip, isSpectator, isHost, chat, sendChat, unreadChat, markChatRead, actionError, dismissActionError, canUndo, undoLastMove, undoNotice,
         sortedHand, currentDiscardValue, damageNeeded, isMyTurn, isSolo, discardRemaining, isImmuneWarning,
         namePromptFor, joinWithName, cancelNamePrompt,
-        createGame, joinGame, sendAction, toggleCard, chooseNextPlayer, copyId, exitToMenu, restartTable, startNewGame, renamePlayer
+        replaySeed, createGame, joinGame, sendAction, toggleCard, chooseNextPlayer, copyId, exitToMenu, restartTable, startNewGame, renamePlayer
     } = useGameLogic();
 
     const [showLog, setShowLog] = useState(false);
@@ -70,6 +72,8 @@ const App: React.FC = () => {
     const [showLeaderboard, setShowLeaderboard] = useState(false);
     const [showLinkDevice, setShowLinkDevice] = useState(false);
     const [showStats, setShowStats] = useState(false);
+    // The replay being watched: a room and one of its deals.
+    const [replay, setReplay] = useState<{ gameId: string; seed: string } | null>(null);
     const [showRules, setShowRules] = useState(false);
     const docked = useMediaQuery(DOCK_PANELS);
 
@@ -190,7 +194,8 @@ const App: React.FC = () => {
                 </button>
                 <AnimatePresence>
                     {showLeaderboard && <Leaderboard key="board" onClose={() => setShowLeaderboard(false)} />}
-                    {showStats && <MyStats key="stats" onClose={() => setShowStats(false)} />}
+                    {showStats && <MyStats key="stats" onClose={() => setShowStats(false)} onReplay={(gameId, seed) => setReplay({ gameId, seed })} />}
+                    {replay && <Replay key="replay" gameId={replay.gameId} seed={replay.seed} onClose={() => setReplay(null)} />}
                     {showLinkDevice && (
                         <LinkDevice key="link" onClose={() => setShowLinkDevice(false)} onLinked={setPlayerName} />
                     )}
@@ -389,6 +394,9 @@ const App: React.FC = () => {
                             {isHost && (
                                 <button onClick={() => setShowNewGame(true)} className="t-label w-full bg-amber-600 hover:bg-amber-500 text-white font-black py-4 sm:py-6 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border-b-4 border-amber-800 uppercase tracking-widest mb-3 sm:mb-4">New Game</button>
                             )}
+                            {replaySeed && gameId && (
+                                <button onClick={() => setReplay({ gameId, seed: replaySeed })} data-testid="replay-open" className="t-label w-full bg-slate-800 hover:bg-slate-700 text-slate-200 font-black py-3 sm:py-4 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border border-slate-600 uppercase tracking-widest mb-3 sm:mb-4">▶ Watch replay</button>
+                            )}
                             <button onClick={() => setShowLeaderboard(true)} data-testid="leaderboard-open" className="t-label w-full bg-slate-800 hover:bg-slate-700 text-amber-300 font-black py-3 sm:py-4 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border border-slate-600 uppercase tracking-widest mb-3 sm:mb-4">🏆 Leaderboard</button>
                             <button onClick={() => exitToMenu()} className="t-label w-full bg-slate-700 hover:bg-slate-600 text-white font-black py-4 sm:py-6 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border-b-4 border-slate-900 uppercase tracking-widest">Main Menu</button>
                         </motion.div>
@@ -397,6 +405,9 @@ const App: React.FC = () => {
             </AnimatePresence>
 
             {/* After the game-over card in the DOM, so it opens on top of it. */}
+            <AnimatePresence>
+                {replay && <Replay key="replay" gameId={replay.gameId} seed={replay.seed} onClose={() => setReplay(null)} />}
+            </AnimatePresence>
             <AnimatePresence>
                 {showLeaderboard && (
                     <Leaderboard initialPlayerCount={localGameState.players.length} onClose={() => setShowLeaderboard(false)} />

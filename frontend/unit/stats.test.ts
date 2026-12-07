@@ -30,6 +30,9 @@ describe('stats helpers', () => {
         const good = { name: 'Ann', by_size: [], current_streak: 0, best_streak: 0, recent: [] };
         expect(isStats(good)).toBe(true);
         expect(isStats({ ...good, recent: [{ finished_at: 1 }] })).toBe(false);
+        const game = { game_id: 'R1', seed: '1', finished_at: '2026-12-03 12:00:00', player_count: 1, won: true, teammates: [] };
+        expect(isStats({ ...good, recent: [game] })).toBe(true);
+        expect(isStats({ ...good, recent: [{ ...game, seed: 1 }] })).toBe(false);
         expect(isStats({ ...good, name: undefined })).toBe(false);
     });
 });

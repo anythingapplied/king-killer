@@ -35,6 +35,7 @@
 //! * 2026-11-29: Device linking: one-time link codes and extra browsers per
 //!   profile (`player_devices`), so a player keeps their profile on another
 //!   device without a password.
+//! * 2026-12-07: Each recent game names its room and seed, for its replay.
 //! * 2026-12-05: Personal stats (`player_stats`): a player's record by table
 //!   size, win streaks and latest games, for their own eyes only.
 //! * 2026-12-04: `write_result` split out of `record_result` (which still
@@ -340,6 +341,10 @@ pub struct SizeRecord {
 /// One finished game, as its player sees it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct RecentGame {
+    /// The room and deal, for its replay (`GET /api/game/{id}/replay/{seed}`).
+    /// The seed is text: JavaScript would round the number.
+    pub game_id: String,
+    pub seed: String,
     /// UTC, `YYYY-MM-DD HH:MM:SS`.
     pub finished_at: String,
     pub player_count: i64,
@@ -388,8 +393,8 @@ pub async fn player_stats(db: &SqlitePool, player_id: i64) -> Result<PlayerStats
     .collect();
 
     // Oldest first, for the streaks; ties on time keep the order recorded.
-    let games: Vec<(i64, String, i64, bool)> = sqlx::query_as(
-        "SELECT r.id, r.finished_at, r.player_count, r.won FROM game_result_players gp \
+    let games: Vec<(i64, String, i64, bool, String, i64)> = sqlx::query_as(
+        "SELECT r.id, r.finished_at, r.player_count, r.won, r.game_id, r.seed FROM game_result_players gp \
          JOIN game_results r ON r.id = gp.result_id WHERE gp.player_id = ?1 \
          ORDER BY r.finished_at, r.id",
     )
@@ -399,7 +404,7 @@ pub async fn player_stats(db: &SqlitePool, player_id: i64) -> Result<PlayerStats
     let (current_streak, best_streak) = streaks(&games.iter().map(|g| g.3).collect::<Vec<_>>());
 
     let mut recent = Vec::with_capacity(RECENT_GAMES);
-    for (result_id, finished_at, player_count, won) in games.into_iter().rev().take(RECENT_GAMES) {
+    for (result_id, finished_at, player_count, won, game_id, seed) in games.into_iter().rev().take(RECENT_GAMES) {
         let teammates = sqlx::query_as::<_, (String,)>(
             "SELECT p.name FROM game_result_players gp JOIN players p ON p.id = gp.player_id \
              WHERE gp.result_id = ?1 AND gp.player_id <> ?2 ORDER BY gp.seat",
@@ -411,7 +416,8 @@ pub async fn player_stats(db: &SqlitePool, player_id: i64) -> Result<PlayerStats
         .into_iter()
         .map(|(n,)| display_name(&n))
         .collect();
-        recent.push(RecentGame { finished_at, player_count, won, teammates });
+        // Stored as i64; the real seed is that u64.
+        recent.push(RecentGame { game_id, seed: (seed as u64).to_string(), finished_at, player_count, won, teammates });
     }
     Ok(PlayerStats { name, by_size, current_streak, best_streak, recent })
 }
@@ -560,6 +566,7 @@ mod tests {
         assert_eq!((stats.current_streak, stats.best_streak), (1, 1));
         assert_eq!(stats.recent.len(), 3, "G4 was Bob's alone");
         assert_eq!(stats.recent[0].finished_at, "2026-12-03 10:00:00", "newest first");
+        assert_eq!((stats.recent[0].game_id.as_str(), stats.recent[0].seed.as_str()), ("G3", "1"));
         assert_eq!(stats.recent[0].teammates, [UNNAMED]);
         assert_eq!(stats.recent[1].teammates, ["Bob"]);
         assert!(stats.recent[2].teammates.is_empty(), "solo");

@@ -1,5 +1,12 @@
+/**
+ * GameLog.tsx - the running game log, newest first.
+ *
+ * Changes:
+ * - 2026-12-07: Entry wording moved to logStyles.ts, shared with replays.
+ */
 import React from 'react';
-import type { GameState, LogEntry } from '../types';
+import type { GameState } from '../types';
+import { LOG_STYLES, logName } from '../logStyles';
 import Card from '../Card';
 import Modal from './Modal';
 
@@ -10,21 +17,9 @@ interface GameLogProps {
     docked?: boolean;
 }
 
-/** Verb and colour for each kind of entry. */
-const STYLES: Record<LogEntry['kind'], { verb: string; tone: string }> = {
-    Played: { verb: 'played', tone: 'text-blue-300' },
-    Yielded: { verb: 'yielded', tone: 'text-amber-400' },
-    Discarded: { verb: 'discarded', tone: 'text-red-300' },
-    Jester: { verb: 'burned a Jester', tone: 'text-purple-300' },
-    EnemyDefeated: { verb: 'Enemy defeated', tone: 'text-green-400' },
-    EnemyRevealed: { verb: 'Enemy revealed', tone: 'text-slate-400' },
-    Undone: { verb: 'took back a move', tone: 'text-slate-400 italic' },
-};
-
 const GameLog: React.FC<GameLogProps> = ({ gameState, onClose, docked }) => {
     const log = gameState.game_log ?? [];
-    const name = (i: number | null) =>
-        i === null ? null : gameState.players[i]?.name || `Player ${i + 1}`;
+    const name = (i: number | null) => logName(gameState.players, i);
 
     return (
         <Modal title="Game Log" onClose={onClose} testId="game-log" docked={docked}>
@@ -32,7 +27,7 @@ const GameLog: React.FC<GameLogProps> = ({ gameState, onClose, docked }) => {
                 <p className="t-label text-slate-500 text-center py-6">Nothing has happened yet.</p>
             ) : (
                 log.slice().reverse().map((entry, i) => {
-                    const style = STYLES[entry.kind];
+                    const style = LOG_STYLES[entry.kind];
                     const who = name(entry.player);
                     return (
                         <div key={log.length - 1 - i} className="flex items-center gap-2 border-b border-white/5 pb-2 last:border-0">

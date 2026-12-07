@@ -1,3 +1,10 @@
+/**
+ * useGameLogic.ts - the game screen's state: the socket, the room, the
+ * local table and every action the page can send.
+ *
+ * Changes:
+ * - 2026-12-07: `replaySeed`, the finished deal's seed for its replay.
+ */
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import type { GameState, GameAction, Card as CardType, CombatEffect, RoomSnapshot, RoomMember, ChatMessage } from '../types';
 import { getAttackValue, getRankValue, isSelectionValid, calculateBlowDamage, isSuitImmune, suitOrder } from '../gameLogic';
@@ -122,6 +129,8 @@ export const useGameLogic = () => {
   // Who may take their last move back (from the snapshot), and a brief
   // "X took back a move" for the whole table when someone does.
   const [undoSeat, setUndoSeat] = useState<number | null>(null);
+  // The finished deal's seed, for its replay; null while a game runs.
+  const [replaySeed, setReplaySeed] = useState<string | null>(null);
   const [undoNotice, setUndoNotice] = useState<{ id: number; player: number } | null>(null);
   const undoNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The most recent server-side rejection, e.g. "that combo isn't legal" or
@@ -481,6 +490,7 @@ export const useGameLogic = () => {
       setRoster(payload.members);
       setChat(payload.chat ?? []);
       setUndoSeat(payload.undo_seat ?? null);
+      setReplaySeed(payload.replay_seed ?? null);
       // The server decides which seat this connection holds (from the cookie);
       // a re-deal can move it, so this always wins. Guarded so an older server
       // that omits the field doesn't wipe it.
@@ -916,6 +926,7 @@ export const useGameLogic = () => {
     // whether to show the button.
     canUndo: undoSeat !== null && undoSeat === myPlayerId && !isSpectator,
     undoLastMove: () => sendAction({ type: 'Undo' }),
+    replaySeed,
     undoNotice,
     unreadChat: unreadCount(chat, chatSeenAt),
     markChatRead: () => setChatSeenAt(newestSeen(chat, chatSeenAt)),

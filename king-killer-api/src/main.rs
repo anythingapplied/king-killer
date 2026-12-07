@@ -74,6 +74,9 @@
 //! * 2026-12-07: Snapshots no longer carry the deal's seed or RNG state, which
 //!   let a client rebuild the deck order and every hidden hand. `seed` is now
 //!   a one-way fingerprint of it (`deal_fingerprint`) and `rng` is blank.
+//! * 2026-12-07: Replays. Each deal records its starting state (`record_deal`),
+//!   and `GET /api/game/{id}/replay/{seed}` rebuilds a finished deal move by
+//!   move (`replay`). A finished game's snapshot carries `replay_seed`.
 //! * 2026-12-04: `backfill-results [--apply]` on the command line credits
 //!   games that finished before the leaderboard to profiles, then exits
 //!   (`backfill`). `--alias OLD=NEW` credits one name as another.
@@ -84,6 +87,7 @@ mod backfill;
 mod limits;
 mod profiles;
 mod push;
+mod replay;
 mod retention;
 
 use axum::{
@@ -338,6 +342,11 @@ struct RoomSnapshot {
     /// The seat that may take its last move back right now, if any. Public so
     /// the whole table can see an undo is possible, not just its owner.
     undo_seat: Option<usize>,
+    /// The deal's seed, as text (JavaScript would round the number), for
+    /// `GET /api/game/{id}/replay/{seed}` - only once the game is over, since
+    /// while it runs the seed would reveal every shuffle.
+    #[serde(default)]
+    replay_seed: Option<String>,
 }
 
 /// Stand-in for a card the viewer is not entitled to see.
@@ -434,6 +443,7 @@ fn snapshot(room: &Room) -> RoomSnapshot {
         you: None,
         chat: room.chat.clone(),
         undo_seat: room.undo.last().map(|point| point.seat),
+        replay_seed: (room.game.status != GameStatus::InProgress).then(|| room.game.seed.to_string()),
     }
 }
 
@@ -711,12 +721,28 @@ async fn persist_room(db: &SqlitePool, room: &Room) {
 /// `persist_room`: the game goes on, but its history has a gap.
 async fn record_history(db: &SqlitePool, game_id: &str, action_type: &str, action: &GameAction, game: &GameState) {
     let action_json = serde_json::to_string(action).unwrap();
+    insert_history_row(db, game_id, action_type, &action_json, game).await;
+}
+
+/// Records a deal's starting state, which a replay starts from
+/// (`replay.rs`). Called when a room is created and after every
+/// `NewGame`/`Reset`.
+async fn record_deal(db: &SqlitePool, game_id: &str, game: &GameState) {
+    match serde_json::to_string(game) {
+        Ok(state_json) => insert_history_row(db, game_id, replay::DEAL_ROW, &state_json, game).await,
+        Err(error) => tracing::error!(room_id = %game_id, "could not serialize a deal for its replay: {error}"),
+    }
+}
+
+/// One `game_history` row, under `game`'s seed and rules version. A failure
+/// is logged, not raised: the table plays on and only the history misses it.
+async fn insert_history_row(db: &SqlitePool, game_id: &str, action_type: &str, action_json: &str, game: &GameState) {
     let recorded = sqlx::query(
         "INSERT INTO game_history (game_id, action_type, action_json, seed, version) VALUES (?1, ?2, ?3, ?4, ?5)",
     )
     .bind(game_id)
     .bind(action_type)
-    .bind(&action_json)
+    .bind(action_json)
     .bind(game.seed as i64)
     .bind(game.version as i64)
     .execute(db)
@@ -979,6 +1005,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/game/{id}", get(get_game))
         .route("/api/game/{id}/join", post(join_game_route))
         .route("/api/game/{id}/push", post(set_push_subscription))
+        .route("/api/game/{id}/replay/{seed}", get(get_replay))
         .route("/api/push/key", get(push_key))
         .route("/api/leaderboard", get(get_leaderboard))
         .route("/api/profile/stats", get(get_my_stats))
@@ -1259,6 +1286,28 @@ async fn get_my_stats(State(state): State<AppState>, jar: CookieJar) -> Result<J
     profiles::player_stats(&state.db, player_id).await.map(|stats| Json(Some(stats))).map_err(internal)
 }
 
+/// A finished deal, move by move (`replay.rs`). Anyone with the room link
+/// may watch it - but only once the game is over, since it shows every hand.
+async fn get_replay(
+    State(state): State<AppState>,
+    Path((id, seed)): Path<(String, String)>,
+) -> Result<Json<Vec<replay::Frame>>, ApiErrorResponse> {
+    use axum::http::StatusCode;
+    touch(&state.last_activity);
+    // Seeds are u64; they travel as text so JavaScript can't round them.
+    let seed: u64 = seed.parse().map_err(|_| api_error(StatusCode::BAD_REQUEST, "That isn't a game number"))?;
+    match replay::load(&state.db, &id.to_uppercase(), seed).await {
+        Ok(replay::Replay::Ready(frames)) => Ok(Json(frames)),
+        Ok(replay::Replay::NotFinished) => Err(api_error(StatusCode::CONFLICT, "The replay opens once this game is over")),
+        Ok(replay::Replay::OldRules) => Err(api_error(StatusCode::GONE, "This game was played under older rules and can't be replayed")),
+        Ok(replay::Replay::NotRecorded) => Err(api_error(StatusCode::NOT_FOUND, "No replay was recorded for this game")),
+        Err(error) => {
+            tracing::error!(room_id = %id, "could not load a replay: {error}");
+            Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, "Replays are unavailable right now"))
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
@@ -1515,6 +1564,7 @@ async fn create_game(
     };
     state.rooms.write().unwrap().insert(id.clone(), room.clone());
     persist_room(&state.db, &room).await;
+    record_deal(&state.db, &id, &room.game).await;
 
     let (tx, _) = broadcast::channel(100);
     state.broadcasts.write().unwrap().insert(id.clone(), tx);
@@ -2114,6 +2164,9 @@ async fn handle_socket(socket: WebSocket, id: String, legacy_token: Option<Strin
 
                 if let Some(room) = room {
                     record_history(&state_recv.db, &id, type_label, &action, &room.game).await;
+                    if matches!(action, GameAction::NewGame { .. } | GameAction::Reset) {
+                        record_deal(&state_recv.db, &id, &room.game).await;
+                    }
                     persist_room(&state_recv.db, &room).await;
                     sync_profiles(&state_recv.db, &room, &action, token.as_deref(), was_running).await;
 
@@ -4649,10 +4702,16 @@ mod tests {
             assert_eq!(view.game.seed, deal_fingerprint(room.game.seed), "stable for the deal");
             assert!(view.game.seed < (1 << 53), "exact in JavaScript");
             assert_eq!(view.game.rng, GameRng::default());
+            assert_eq!(view.replay_seed, None, "no replay seed while the game runs");
             let text = serde_json::to_string(&view).unwrap();
             assert!(!text.contains(&room.game.seed.to_string()), "the seed appears nowhere");
         }
         assert_ne!(deal_fingerprint(1), deal_fingerprint(2));
+
+        let mut finished = room.clone();
+        finished.game.status = GameStatus::Won;
+        let view = redact_for(&snapshot(&finished), Some(0));
+        assert_eq!(view.replay_seed, Some(room.game.seed.to_string()), "a finished game can be replayed");
     }
 
     // ---- Linking another device with a one-time code ----
