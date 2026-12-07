@@ -26,6 +26,8 @@ open are now closed, and a couple that read as closed turned out to be partial.
 
 ## Done
 
+- [x] **Unguessable deals** (2026-12-07). Live games are seeded from the OS's
+      secure random source instead of the clock.
 - [x] **Daily challenge** (2026-12-07). One deal per table size (solo to
       4 players), the same for everyone, new at midnight UTC. Only a player's
       first finish of each size counts; the board ranks wins, then fewest

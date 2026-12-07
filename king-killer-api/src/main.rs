@@ -84,6 +84,9 @@
 //!   games that finished before the leaderboard to profiles, then exits
 //!   (`backfill`). `--alias OLD=NEW` credits one name as another.
 //! * 2026-12-05: `delete-room <ID> [--apply]` removes one room (`admin`).
+//! * 2026-12-07: Live deals take their seed from the OS's secure random
+//!   source (`fresh_game`), not the clock, so a seed can't be guessed from
+//!   when a game started.
 
 mod admin;
 mod backfill;
@@ -564,6 +567,13 @@ fn pick_starter(room: &mut Room, player_count: usize, previous: Option<&str>, rn
     eligible.get(rng.pick(eligible.len())?).copied()
 }
 
+/// A new deal seeded from the OS's secure random source (`rand`'s thread
+/// generator, reseeded from the OS). `GameState::new` seeds from the clock,
+/// which someone could guess from when a game began; live deals never use it.
+fn fresh_game(num_players: u32) -> GameState {
+    GameState::new_with_seed(rand::random(), num_players)
+}
+
 /// Deals a brand-new game with `num_players`, seeding each seat's name from the
 /// room roster so returning players keep their identity across restarts.
 /// Members seated past the new player count automatically become spectators.
@@ -571,7 +581,7 @@ fn deal_new_game(room: &mut Room, num_players: u32) {
     // Only a room's first deal can be the day's challenge.
     room.daily = None;
     let player_count = num_players.clamp(1, 4) as usize;
-    let mut game = GameState::new(player_count as u32);
+    let mut game = fresh_game(player_count as u32);
     // Seating and the starter come from the deal's own seed, so a deal is
     // reproducible from it end to end, like everything else in the game.
     let mut seating = GameRng::new(game.seed ^ SEATING_SALT);
@@ -1600,7 +1610,7 @@ async fn create_game(
             })?;
             GameState::new_with_seed(seed, payload.num_players)
         }
-        None => GameState::new(payload.num_players),
+        None => fresh_game(payload.num_players),
     };
     let mut members = Vec::new();
     if let Some(name) = &payload.player_name {
@@ -2274,6 +2284,16 @@ mod tests {
             .unwrap()
     }
 
+
+    #[test]
+    fn fresh_deals_are_not_seeded_from_the_clock() {
+        // Clock seeds made a moment apart share their top bits; random ones
+        // spread across the whole range and never repeat.
+        let seeds: std::collections::HashSet<u64> = (0..200).map(|_| fresh_game(2).seed).collect();
+        assert_eq!(seeds.len(), 200);
+        let top: std::collections::HashSet<u64> = seeds.iter().map(|s| s >> 56).collect();
+        assert!(top.len() > 50, "top bytes barely vary: {}", top.len());
+    }
     #[tokio::test]
     async fn persist_and_reload_roundtrip() {
         let pool = test_pool().await;
