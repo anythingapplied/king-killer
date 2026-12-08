@@ -1,3 +1,10 @@
+/**
+ * Modal.tsx - Shared modal frame: title bar, scrolling body, optional pinned footer, or docked beside the board.
+ *
+ * Changes:
+ * - 2026-09-17: Created.
+ * - 2026-12-08: Header added.
+ */
 import React from 'react';
 import { motion } from 'framer-motion';
 

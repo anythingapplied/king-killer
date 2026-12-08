@@ -1,3 +1,10 @@
+/**
+ * vite.config.ts - Vite build and dev-server settings, including the /api proxy to the API on :3000.
+ *
+ * Changes:
+ * - 2026-09-09: Created.
+ * - 2026-12-08: Header added.
+ */
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 

@@ -1,3 +1,10 @@
+/**
+ * device-link.spec.ts - Browser tests: linking a second device with a one-time code.
+ *
+ * Changes:
+ * - 2026-11-29: Created.
+ * - 2026-12-08: Header added.
+ */
 // Linking another device with a one-time code: the second device becomes the
 // same player, back in the same seat, with no password. The fixture boots the
 // API; each browser context is a separate device.

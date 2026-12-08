@@ -1,3 +1,10 @@
+/**
+ * undo.spec.ts - Browser tests: undoing a yield and a solo attack.
+ *
+ * Changes:
+ * - 2026-09-28: Created.
+ * - 2026-12-08: Header added.
+ */
 // The fixture boots a fresh API for each test; see tests/fixtures.ts.
 import { type Page } from '@playwright/test';
 import { test, expect, DEV_URL } from './fixtures';

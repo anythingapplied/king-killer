@@ -1,3 +1,10 @@
+/**
+ * playwright.config.ts - Playwright settings for the browser tests: one worker, since each test boots its own API on :3000.
+ *
+ * Changes:
+ * - 2026-09-09: Created.
+ * - 2026-12-08: Header added.
+ */
 import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({

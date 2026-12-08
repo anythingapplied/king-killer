@@ -1,3 +1,10 @@
+/**
+ * noAutofill.ts - Attributes that keep password managers off text inputs.
+ *
+ * Changes:
+ * - 2026-09-23: Created.
+ * - 2026-12-08: Header added.
+ */
 import type { InputHTMLAttributes } from 'react';
 
 /**

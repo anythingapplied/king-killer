@@ -1,3 +1,9 @@
+# Dockerfile - Builds the production image: the web client, then the API, then a slim runtime that serves both.
+#
+# Changes:
+# - 2026-09-09: Created.
+# - 2026-12-08: Header added.
+
 # Build frontend
 FROM node:26-bookworm AS frontend
 WORKDIR /app/frontend

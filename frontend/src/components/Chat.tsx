@@ -1,3 +1,10 @@
+/**
+ * Chat.tsx - The room's chat panel and composer.
+ *
+ * Changes:
+ * - 2026-09-17: Created.
+ * - 2026-12-08: Header added.
+ */
 import React, { useEffect, useRef, useState } from 'react';
 import type { ChatMessage } from '../types';
 import Modal from './Modal';

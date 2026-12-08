@@ -1,3 +1,10 @@
+/**
+ * ActionFooter.tsx - The action bar: play, discard, yield and undo buttons for the player's turn.
+ *
+ * Changes:
+ * - 2026-09-09: Created.
+ * - 2026-12-08: Header added.
+ */
 import React from 'react';
 import type { Player, TurnPhase } from '../types';
 

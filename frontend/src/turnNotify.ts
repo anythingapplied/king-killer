@@ -1,3 +1,10 @@
+/**
+ * turnNotify.ts - System notifications and Web Push subscriptions for "your turn".
+ *
+ * Changes:
+ * - 2026-09-23: Created.
+ * - 2026-12-08: Header added.
+ */
 import { apiFetch, apiPostJson } from './api';
 
 // "You're up" as a system notification, for a player who has switched away

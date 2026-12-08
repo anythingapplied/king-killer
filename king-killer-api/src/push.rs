@@ -19,6 +19,11 @@
 //! `scripts/generate_vapid_keys.js` makes one) and `VAPID_SUBJECT` (a
 //! `mailto:` or `https:` contact for the push service). Without them push is
 //! simply off and everything else works.
+//!
+//! # Changes
+//!
+//! * 2026-09-23: Created.
+//! * 2026-12-08: Changes section added.
 
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes128Gcm, KeyInit, Nonce};

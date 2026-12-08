@@ -1,3 +1,10 @@
+/**
+ * turnNotify.test.ts - Unit tests for turnNotify.ts.
+ *
+ * Changes:
+ * - 2026-09-23: Created.
+ * - 2026-12-08: Header added.
+ */
 import { describe, it, expect } from 'vitest';
 import { shouldNotifyTurn } from '../src/turnNotify';
 

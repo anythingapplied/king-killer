@@ -1,3 +1,10 @@
+/**
+ * seatState.test.ts - Unit tests for seatState.ts.
+ *
+ * Changes:
+ * - 2026-09-19: Created.
+ * - 2026-12-08: Header added.
+ */
 import { describe, it, expect } from 'vitest';
 import { isWatching, canRenderBoard } from '../src/seatState';
 

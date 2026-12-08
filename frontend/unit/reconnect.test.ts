@@ -1,3 +1,10 @@
+/**
+ * reconnect.test.ts - Unit tests for reconnectLogic.ts.
+ *
+ * Changes:
+ * - 2026-09-16: Created.
+ * - 2026-12-08: Header added.
+ */
 import { describe, it, expect } from 'vitest';
 import { decideBufferedActionsToReplay } from '../src/reconnectLogic';
 import type { GameAction } from '../src/types';

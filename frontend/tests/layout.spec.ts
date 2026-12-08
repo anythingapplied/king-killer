@@ -1,3 +1,10 @@
+/**
+ * layout.spec.ts - Browser tests: the board fits at phone, tablet and desktop sizes.
+ *
+ * Changes:
+ * - 2026-09-09: Created.
+ * - 2026-12-08: Header added.
+ */
 // The fixture boots a fresh API for each test; see tests/fixtures.ts.
 import { test, expect } from './fixtures';
 

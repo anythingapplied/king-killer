@@ -1,3 +1,10 @@
+/**
+ * helpers.ts - Shared steps for the browser tests.
+ *
+ * Changes:
+ * - 2026-11-25: Created.
+ * - 2026-12-08: Header added.
+ */
 // Shared steps for e2e specs that need more than the server fixture.
 import { type Page } from '@playwright/test';
 

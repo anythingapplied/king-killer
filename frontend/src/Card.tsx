@@ -1,3 +1,10 @@
+/**
+ * Card.tsx - One playing card: face, back or empty slot, with selection and layout animation.
+ *
+ * Changes:
+ * - 2026-09-09: Created.
+ * - 2026-12-08: Header added.
+ */
 import React from 'react';
 import type { Card as CardType } from './types';
 import { motion } from 'framer-motion';

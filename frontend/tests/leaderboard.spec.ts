@@ -1,3 +1,10 @@
+/**
+ * leaderboard.spec.ts - Browser tests: the leaderboard screen and the profile cookie.
+ *
+ * Changes:
+ * - 2026-11-27: Created.
+ * - 2026-12-08: Header added.
+ */
 // The leaderboard screen and the lasting player profile behind it. Recording
 // and ranking finished games is covered by the server tests (profiles.rs and
 // main.rs), which can set up a game one play from the end; here a fresh

@@ -1,3 +1,10 @@
+/**
+ * leaderboard.test.ts - Unit tests for leaderboard.ts.
+ *
+ * Changes:
+ * - 2026-11-27: Created.
+ * - 2026-12-08: Header added.
+ */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchLeaderboard, record, scorePercent, type Standing } from '../src/leaderboard';
 

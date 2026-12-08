@@ -1,3 +1,10 @@
+/**
+ * chatUnread.ts - Counts unread chat messages by timestamp.
+ *
+ * Changes:
+ * - 2026-09-17: Created.
+ * - 2026-12-08: Header added.
+ */
 import type { ChatMessage } from './types';
 
 /**

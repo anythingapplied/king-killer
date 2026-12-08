@@ -1,3 +1,10 @@
+/**
+ * ActionErrorToast.tsx - Toast shown when the server refuses the player's action.
+ *
+ * Changes:
+ * - 2026-09-18: Created.
+ * - 2026-12-08: Header added.
+ */
 import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 

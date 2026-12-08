@@ -1,3 +1,10 @@
+/**
+ * enemy-size.spec.ts - Browser tests: the enemy card stays the biggest card on short screens.
+ *
+ * Changes:
+ * - 2026-11-27: Created.
+ * - 2026-12-08: Header added.
+ */
 // The enemy card must stay the biggest card on the board. On short screens it
 // used to shrink below a hand card (91px at 1280x720) or vanish (a phone held
 // sideways) because the HUD and the Health/Attack row took its height; see

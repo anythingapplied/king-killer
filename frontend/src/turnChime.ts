@@ -1,4 +1,11 @@
 /**
+ * turnChime.ts - Decides when to ring the "your turn" chime.
+ *
+ * Changes:
+ * - 2026-09-16: Created.
+ * - 2026-12-08: Header added.
+ */
+/**
  * Decides whether a newly-arrived state should ring the "you're up" chime.
  *
  * Pulled out of the hook so the rule is testable without a browser or an

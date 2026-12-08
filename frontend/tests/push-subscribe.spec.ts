@@ -1,3 +1,10 @@
+/**
+ * push-subscribe.spec.ts - Browser tests: turning turn notifications on and off registers and withdraws a push subscription.
+ *
+ * Changes:
+ * - 2026-09-23: Created.
+ * - 2026-12-08: Header added.
+ */
 import { test, expect, DEV_URL, TEST_VAPID_PUBLIC_KEY } from './fixtures';
 
 // Turning turn notifications on subscribes this browser to Web Push against

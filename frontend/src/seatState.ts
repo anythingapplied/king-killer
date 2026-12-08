@@ -1,4 +1,11 @@
 /**
+ * seatState.ts - Tells watching apart from still loading, and when the board can render.
+ *
+ * Changes:
+ * - 2026-09-19: Created.
+ * - 2026-12-08: Header added.
+ */
+/**
  * Whether a connection is watching rather than playing.
  *
  * `myPlayerId` is null in two very different situations, and conflating them

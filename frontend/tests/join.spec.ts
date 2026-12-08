@@ -1,3 +1,10 @@
+/**
+ * join.spec.ts - Browser tests: several players join by link, take seats and rename.
+ *
+ * Changes:
+ * - 2026-09-16: Created.
+ * - 2026-12-08: Header added.
+ */
 import { type Browser, type Page } from '@playwright/test';
 import { test, expect, DEV_URL } from './fixtures';
 import { joinByLink } from './helpers';

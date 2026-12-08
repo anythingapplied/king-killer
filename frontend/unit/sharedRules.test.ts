@@ -1,3 +1,10 @@
+/**
+ * sharedRules.test.ts - Checks gameLogic.ts against the server's shared rule fixtures.
+ *
+ * Changes:
+ * - 2026-09-18: Created.
+ * - 2026-12-08: Header added.
+ */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

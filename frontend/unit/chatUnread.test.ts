@@ -1,3 +1,10 @@
+/**
+ * chatUnread.test.ts - Unit tests for chatUnread.ts.
+ *
+ * Changes:
+ * - 2026-09-17: Created.
+ * - 2026-12-08: Header added.
+ */
 import { describe, it, expect } from 'vitest';
 import { unreadCount, newestSeen } from '../src/chatUnread';
 
