@@ -13,15 +13,15 @@ with every pull request.
 
 ### Testing & infra
 
-- [ ] **Set the VAPID secrets on Fly** (`scripts/generate_vapid_keys.js`,
-      then `fly secrets set` - see the README). Web Push is built but stays
-      off until the server has a key. Needs a contact email for
-      `VAPID_SUBJECT`.
 - [ ] **TypeScript 7** (Dependabot #15) - waits until typescript-eslint
       supports it; leave the PR open until then.
 
 ## Done
 
+- [x] **Turn alerts by Web Push switched on** (2026-12-08). VAPID keys set
+      as Fly secrets; the contact (`VAPID_SUBJECT`) is the site address,
+      https://king-killer.fly.dev. Keep the private key: changing it drops
+      every existing subscription.
 - [x] **Turn chime on Linux / Brave** (2026-12-08). The silent chime was a
       bug in that one browser, not in the page; nothing to change here.
 - [x] **Headers on every source file** (2026-12-08). Each file names its
