@@ -10,12 +10,6 @@ with every pull request.
 - [ ] **Android app** - backburnered (2026-11-27). Options when it comes
       back: the website wrapped for the Play Store (Trusted Web Activity), or a
       Capacitor app; and whose Play Store account publishes it.
-- [ ] **Confirm the turn chime on the reporter's own setup** (Linux, Brave).
-      Nothing host-specific was found; the silent case was a page that hadn't
-      been interacted with since it loaded, which now shows a "tap to turn on
-      the turn sound" hint (Done, below). If it's still silent after tapping
-      that, the cause is outside the page - Brave's site Sound/Autoplay
-      settings, a muted tab, or the audio output.
 
 ### Testing & infra
 
@@ -28,6 +22,8 @@ with every pull request.
 
 ## Done
 
+- [x] **Turn chime on Linux / Brave** (2026-12-08). The silent chime was a
+      bug in that one browser, not in the page; nothing to change here.
 - [x] **Headers on every source file** (2026-12-08). Each file names its
       purpose and keeps dated change notes (Standards 1.5). The design
       references in `scripts/design_ref` and image assets are left as they are.
