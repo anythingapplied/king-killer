@@ -72,6 +72,12 @@ A replay is served only once the game is over, and a finished room's snapshot
 carries `replay_seed` for it. The live seed itself never reaches a client: it
 would reveal every shuffle.
 
+A change that alters only the deal (like version 5: a solo hand always opens
+with a Diamond) leaves replays working: a replay starts from the stored deal,
+so `build` accepts any version from `PLAY_RULES_SINCE` up. A daily challenge
+keeps the version it was first drawn under (`daily_seeds.rules_version`) and is
+dealt with `GameState::new_with_seed_under`, so a deal never changes mid-day.
+
 **Undo restores a snapshot; it doesn't reverse the move.** `Room::undo` keeps
 the whole `GameState` from before each move that revealed nothing (RNG
 included, so a replayed Hearts heal shuffles the same way). A move that puts

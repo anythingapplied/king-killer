@@ -24,12 +24,33 @@
 //! * 2026-12-02: `GameRng::pick` and `GameRng::shuffle` made public so the
 //!   server can shuffle seats and draw the starter from a deal's seed. The
 //!   algorithm and every existing stream are unchanged.
+//! * 2026-12-08: Rules version 5: a solo hand always opens with at least one
+//!   Diamond (the Tavern deck is reshuffled until it does). `new_with_seed_under`
+//!   deals as an older version did, for a deal promised before the change
+//!   (the daily challenge); `PLAY_RULES_SINCE` marks the versions whose play
+//!   after the deal is unchanged, which replays rely on.
 
 use serde::{Deserialize, Serialize};
 
 /// Bump whenever game rules OR the deterministic RNG algorithm change.
 /// History replay and snapshot migration key off this value.
-pub const RULES_VERSION: u32 = 4;
+pub const RULES_VERSION: u32 = 5;
+
+/// The oldest rules version whose play after the deal is the same as today's.
+/// A game started from a stored deal under any version from here up to
+/// [`RULES_VERSION`] plays out identically (version 5 changed only the deal).
+pub const PLAY_RULES_SINCE: u32 = 4;
+
+/// The oldest version [`GameState::new_with_seed_under`] can deal as.
+pub const OLDEST_DEALABLE_VERSION: u32 = 4;
+
+/// From this version on, a solo hand always opens with a Diamond.
+const SOLO_DIAMOND_SINCE: u32 = 5;
+
+/// Reshuffles allowed while looking for a solo hand with a Diamond. About one
+/// shuffle in thirteen misses, so this limit is never reached in practice; it
+/// only guarantees the loop ends.
+const MAX_DIAMOND_RESHUFFLES: usize = 1000;
 
 /// Deterministic, portable PRNG for all game randomness (SplitMix64).
 ///
@@ -411,6 +432,19 @@ impl GameState {
     /// Panics unless `num_players` is 1-4. Callers taking a player count from
     /// untrusted input must validate or clamp it first.
     pub fn new_with_seed(seed: u64, num_players: u32) -> Self {
+        Self::new_with_seed_under(seed, num_players, RULES_VERSION)
+    }
+
+    /// Deals `seed` exactly as `rules_version` did, so a deal promised under
+    /// older rules (today's daily challenge) stays the same after a change.
+    /// # Panics
+    /// Panics unless `num_players` is 1-4 and `rules_version` is between
+    /// [`OLDEST_DEALABLE_VERSION`] and [`RULES_VERSION`].
+    pub fn new_with_seed_under(seed: u64, num_players: u32, rules_version: u32) -> Self {
+        assert!(
+            (OLDEST_DEALABLE_VERSION..=RULES_VERSION).contains(&rules_version),
+            "cannot deal as rules version {rules_version}"
+        );
         let mut rng = GameRng::new(seed);
         let mut next_id = 1;
 
@@ -476,6 +510,21 @@ impl GameState {
         }
         shuffle(&mut tavern_deck, &mut rng);
 
+        // Solo: Diamonds are the only way to draw, so the opening hand (the
+        // last cards of the deck, dealt by pop) must hold one. Reshuffled
+        // from the same RNG, so the deal stays reproducible from its seed.
+        if num_players == 1 && rules_version >= SOLO_DIAMOND_SINCE {
+            let has_diamond = |deck: &[Card]| {
+                deck.iter().rev().take(max_hand_size).any(|card| card.suit == Some(Suit::Diamonds))
+            };
+            for _ in 0..MAX_DIAMOND_RESHUFFLES {
+                if has_diamond(&tavern_deck) {
+                    break;
+                }
+                shuffle(&mut tavern_deck, &mut rng);
+            }
+        }
+
         // Create Players
         let mut players = Vec::new();
         for i in 0..num_players {
@@ -489,7 +538,7 @@ impl GameState {
         }
 
         let mut state = GameState {
-            version: RULES_VERSION,
+            version: rules_version,
             seed,
             rng,
             players,

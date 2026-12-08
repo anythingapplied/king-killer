@@ -198,7 +198,7 @@ fn test_actions_replay_from_seed() {
         serde_json::to_string(&snapshot).unwrap(),
         serde_json::to_string(&game).unwrap()
     );
-    assert_eq!(RULES_VERSION, 4, "bump when rules or RNG change");
+    assert_eq!(RULES_VERSION, 5, "bump when rules or RNG change");
 }
 
 #[test]
@@ -847,4 +847,54 @@ fn log_undo_records_who_took_a_move_back() {
     let last = state.game_log.last().unwrap();
     assert_eq!(last.kind, LogKind::Undone);
     assert_eq!(last.player, Some(0));
+}
+
+fn has_diamond(state: &GameState) -> bool {
+    state.players[0].hand.iter().any(|c| c.suit == Some(Suit::Diamonds))
+}
+
+#[test]
+fn a_solo_hand_always_opens_with_a_diamond() {
+    let mut reshuffled = 0;
+    for seed in 0..2000u64 {
+        let state = GameState::new_with_seed(seed, 1);
+        assert!(has_diamond(&state), "seed {seed} dealt no Diamond");
+        assert_eq!(state.players[0].hand.len(), 8);
+        assert_eq!(state.players[0].hand.len() + state.tavern_deck.len(), 40, "no card lost or added");
+        if !has_diamond(&GameState::new_with_seed_under(seed, 1, 4)) {
+            reshuffled += 1;
+        }
+    }
+    // About one deal in thirteen needed the reshuffle.
+    assert!(reshuffled > 50, "only {reshuffled} deals exercised the reshuffle");
+}
+
+#[test]
+fn the_guard_changes_only_solo_deals_that_lacked_a_diamond() {
+    for seed in 0..500u64 {
+        let old = GameState::new_with_seed_under(seed, 1, 4);
+        let new = GameState::new_with_seed(seed, 1);
+        if has_diamond(&old) {
+            assert_eq!(old.players[0].hand, new.players[0].hand, "seed {seed}");
+            assert_eq!(old.tavern_deck, new.tavern_deck, "seed {seed}");
+        }
+        for players in 2..=4 {
+            let old = GameState::new_with_seed_under(seed, players, 4);
+            let new = GameState::new_with_seed(seed, players);
+            assert_eq!(serde_json::to_value(&old.players).unwrap(), serde_json::to_value(&new.players).unwrap());
+            assert_eq!(old.tavern_deck, new.tavern_deck);
+        }
+    }
+}
+
+#[test]
+fn a_deal_keeps_the_version_it_was_dealt_under() {
+    assert_eq!(GameState::new_with_seed_under(7, 1, 4).version, 4);
+    assert_eq!(GameState::new_with_seed(7, 1).version, RULES_VERSION);
+}
+
+#[test]
+#[should_panic(expected = "cannot deal as rules version 3")]
+fn versions_older_than_the_engine_can_deal_are_refused() {
+    GameState::new_with_seed_under(7, 1, 3);
 }

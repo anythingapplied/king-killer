@@ -20,10 +20,13 @@
 //! # Changes
 //!
 //! * 2026-12-07: Created.
+//! * 2026-12-08: Each deal keeps the rules version it was first drawn under
+//!   (`daily_seeds.rules_version`), so a rules change never alters a deal
+//!   already in play that day.
 
 use std::collections::HashMap;
 
-use king_killer_core::{GameState, GameStatus};
+use king_killer_core::{GameState, GameStatus, RULES_VERSION};
 use serde::Serialize;
 use sqlx::SqlitePool;
 
@@ -37,23 +40,42 @@ pub fn today() -> String {
     time::OffsetDateTime::now_utc().date().to_string()
 }
 
-/// The seed of `day`'s deal for `player_count` players, drawn the first time
-/// it's asked for.
-pub async fn seed_for(db: &SqlitePool, day: &str, player_count: u32) -> Result<u64, sqlx::Error> {
+/// One day's deal for one table size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DailyDeal {
+    pub seed: u64,
+    /// The rules version it was first drawn under, and is dealt under all day.
+    pub rules_version: u32,
+}
+
+impl DailyDeal {
+    /// The starting state, dealt as its rules version deals.
+    pub fn deal(self, player_count: u32) -> GameState {
+        GameState::new_with_seed_under(self.seed, player_count, self.rules_version)
+    }
+}
+
+/// `day`'s deal for `player_count` players, drawn (under today's rules) the
+/// first time it's asked for.
+pub async fn seed_for(db: &SqlitePool, day: &str, player_count: u32) -> Result<DailyDeal, sqlx::Error> {
     let fresh: u64 = rand::random();
     // OR IGNORE: if two tables ask at once, the first draw wins for both.
-    sqlx::query("INSERT OR IGNORE INTO daily_seeds (day, player_count, seed) VALUES (?1, ?2, ?3)")
+    sqlx::query("INSERT OR IGNORE INTO daily_seeds (day, player_count, seed, rules_version) VALUES (?1, ?2, ?3, ?4)")
         .bind(day)
         .bind(player_count)
         .bind(fresh as i64)
+        .bind(RULES_VERSION)
         .execute(db)
         .await?;
-    let (seed,): (i64,) = sqlx::query_as("SELECT seed FROM daily_seeds WHERE day = ?1 AND player_count = ?2")
-        .bind(day)
-        .bind(player_count)
-        .fetch_one(db)
-        .await?;
-    Ok(seed as u64)
+    let (seed, rules_version): (i64, i64) =
+        sqlx::query_as("SELECT seed, rules_version FROM daily_seeds WHERE day = ?1 AND player_count = ?2")
+            .bind(day)
+            .bind(player_count)
+            .fetch_one(db)
+            .await?;
+    let rules_version = u32::try_from(rules_version)
+        .map_err(|_| sqlx::Error::Decode(format!("daily deal {day}/{player_count} has rules version {rules_version}").into()))?;
+    Ok(DailyDeal { seed: seed as u64, rules_version })
 }
 
 /// Whether `seed` is one of today's challenge deals, which must stay secret
@@ -335,18 +357,30 @@ mod tests {
     const DAY: &str = "2026-12-07";
 
     #[tokio::test]
+    async fn a_deal_drawn_before_a_rules_change_keeps_its_old_rules() {
+        let db = db().await;
+        // Drawn before the column existed, so it reads as version 4.
+        sqlx::query("INSERT INTO daily_seeds (day, player_count, seed) VALUES (?1, 1, 42)").bind(DAY).execute(&db).await.unwrap();
+        let old = seed_for(&db, DAY, 1).await.unwrap();
+        assert_eq!(old, DailyDeal { seed: 42, rules_version: 4 });
+        assert_eq!(old.deal(1).players[0].hand, GameState::new_with_seed_under(42, 1, 4).players[0].hand);
+        // A deal first drawn now is dealt under today's rules.
+        assert_eq!(seed_for(&db, DAY, 2).await.unwrap().rules_version, RULES_VERSION);
+    }
+
+    #[tokio::test]
     async fn a_days_deal_is_drawn_once_per_size() {
         let db = db().await;
-        let solo = seed_for(&db, DAY, 1).await.unwrap();
-        assert_eq!(seed_for(&db, DAY, 1).await.unwrap(), solo, "the same all day");
-        assert_ne!(seed_for(&db, DAY, 2).await.unwrap(), solo, "each size its own");
-        assert_ne!(seed_for(&db, "2026-12-08", 1).await.unwrap(), solo, "each day its own");
+        let solo = seed_for(&db, DAY, 1).await.unwrap().seed;
+        assert_eq!(seed_for(&db, DAY, 1).await.unwrap().seed, solo, "the same all day");
+        assert_ne!(seed_for(&db, DAY, 2).await.unwrap().seed, solo, "each size its own");
+        assert_ne!(seed_for(&db, "2026-12-08", 1).await.unwrap().seed, solo, "each day its own");
     }
 
     #[tokio::test]
     async fn only_the_first_finish_of_the_days_deal_is_scored() {
         let db = db().await;
-        let seed = seed_for(&db, DAY, 1).await.unwrap();
+        let seed = seed_for(&db, DAY, 1).await.unwrap().seed;
         let game = play(&db, "R1", seed, 1).await;
         assert!(record(&db, DAY, "R1", &game, &[Some(1)]).await.unwrap(), "Ann's first finish");
         let again = play(&db, "R2", seed, 1).await;
@@ -373,7 +407,7 @@ mod tests {
     #[tokio::test]
     async fn a_table_is_scored_only_if_nobody_at_it_has_finished_yet() {
         let db = db().await;
-        let seed = seed_for(&db, DAY, 2).await.unwrap();
+        let seed = seed_for(&db, DAY, 2).await.unwrap().seed;
         let game = play(&db, "T1", seed, 2).await;
         assert!(record(&db, DAY, "T1", &game, &[Some(1), Some(2)]).await.unwrap());
         let again = play(&db, "T2", seed, 2).await;
