@@ -87,6 +87,8 @@
 //! * 2026-12-07: Live deals take their seed from the OS's secure random
 //!   source (`fresh_game`), not the clock, so a seed can't be guessed from
 //!   when a game started.
+//! * 2026-12-08: A daily deal is dealt under the rules version it was first
+//!   drawn under (`daily::DailyDeal`).
 
 mod admin;
 mod backfill;
@@ -1604,11 +1606,11 @@ async fn create_game(
     let daily_day = payload.daily.then(daily::today);
     let mut game = match &daily_day {
         Some(day) => {
-            let seed = daily::seed_for(&state.db, day, payload.num_players).await.map_err(|error| {
+            let deal = daily::seed_for(&state.db, day, payload.num_players).await.map_err(|error| {
                 tracing::error!("could not read today's challenge: {error}");
                 api_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Today's challenge is unavailable right now")
             })?;
-            GameState::new_with_seed(seed, payload.num_players)
+            deal.deal(payload.num_players)
         }
         None => fresh_game(payload.num_players),
     };

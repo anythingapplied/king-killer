@@ -18,6 +18,11 @@ with every pull request.
 
 ## Done
 
+- [x] **A solo hand always opens with a Diamond** (2026-12-08, rules
+      version 5). The Tavern deck is reshuffled from the deal's own RNG until
+      the opening hand holds one. Daily challenges drawn before the change
+      keep the old deal for the rest of their day; replays of earlier games
+      still work, since only the deal changed.
 - [x] **Turn alerts by Web Push switched on** (2026-12-08). VAPID keys set
       as Fly secrets; the contact (`VAPID_SUBJECT`) is the site address,
       https://king-killer.fly.dev. Keep the private key: changing it drops

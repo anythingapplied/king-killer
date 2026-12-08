@@ -17,10 +17,12 @@
 //!
 //! * 2026-12-07: Created.
 //! * 2026-12-07: `turns`, for ranking the daily challenge.
+//! * 2026-12-08: Accepts any version from `PLAY_RULES_SINCE` up, since
+//!   version 5 changed only the deal and a replay starts from the stored one.
 
 use std::collections::HashMap;
 
-use king_killer_core::{GameState, GameStatus, LogEntry, RULES_VERSION};
+use king_killer_core::{GameState, GameStatus, LogEntry, PLAY_RULES_SINCE, RULES_VERSION};
 use serde::Serialize;
 use sqlx::SqlitePool;
 
@@ -74,7 +76,10 @@ pub fn build(rows: Vec<(String, String, i64)>) -> Replay {
     if first_type != DEAL_ROW {
         return Replay::NotRecorded;
     }
-    if *version != i64::from(RULES_VERSION) || rows.iter().any(|row| row.2 != *version) {
+    // A replay starts from the stored deal, so only the rules of play must
+    // match: any version whose play is today's will do.
+    let playable = i64::from(PLAY_RULES_SINCE)..=i64::from(RULES_VERSION);
+    if !playable.contains(version) || rows.iter().any(|row| row.2 != *version) {
         return Replay::OldRules;
     }
     let Ok(start) = serde_json::from_str::<GameState>(first_json) else { return Replay::NotRecorded };
@@ -273,6 +278,16 @@ mod tests {
         assert!(matches!(build(rows.clone()), Replay::OldRules));
         assert!(matches!(build(rows[1..].to_vec()), Replay::NotRecorded), "no deal row");
         assert!(matches!(build(Vec::new()), Replay::NotRecorded));
+    }
+
+    #[test]
+    fn games_from_older_rules_with_todays_play_still_replay() {
+        // Version 5 changed only the deal, so a game recorded under 4 replays.
+        let (mut rows, _) = play_out(2, 11);
+        rows.iter_mut().for_each(|row| row.2 = 4);
+        assert!(!matches!(build(rows.clone()), Replay::OldRules | Replay::NotRecorded));
+        rows.iter_mut().for_each(|row| row.2 = 3);
+        assert!(matches!(build(rows), Replay::OldRules));
     }
 
     #[tokio::test]

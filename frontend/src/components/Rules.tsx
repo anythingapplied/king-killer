@@ -8,6 +8,7 @@
  *
  * Changes:
  * - 2026-12-05: Created.
+ * - 2026-12-08: A solo hand always opens with a Diamond.
  */
 import React from 'react';
 import Modal from './Modal';
@@ -95,6 +96,7 @@ const Rules: React.FC<RulesProps> = ({ onClose }) => (
 
         <Section title="Hands and Jesters">
             <p>Hand limit: 8 cards solo, 7 for two players, 6 for three, 5 for four.</p>
+            <p>A solo game always starts with at least one Diamond in your hand.</p>
             <p>
                 <b>Three or four players</b>: the Tavern deck holds Jesters (one with three players, two with four).
                 Playing one cancels the enemy’s immunity and lets you choose who goes next. <b>Solo</b>: you have two
