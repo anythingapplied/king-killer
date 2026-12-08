@@ -1,4 +1,11 @@
 #!/usr/bin/env node
+/**
+ * generate_vapid_keys.js - Generates a VAPID key pair for Web Push.
+ *
+ * Changes:
+ * - 2026-09-23: Created.
+ * - 2026-12-08: Header added.
+ */
 // Generates a VAPID key pair for Web Push (see king-killer-api/src/push.rs).
 //
 //   node scripts/generate_vapid_keys.js

@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# dev.sh - Starts the API and the Vite dev server together for local development (Linux, Nix).
+#
+# Changes:
+# - 2026-09-09: Created.
+# - 2026-12-08: Header added.
+
 echo "Cleaning up ports..."
 fuser -k 3000/tcp 2>/dev/null
 fuser -k 5173/tcp 2>/dev/null

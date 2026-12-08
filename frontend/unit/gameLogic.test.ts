@@ -1,3 +1,10 @@
+/**
+ * gameLogic.test.ts - Unit tests for gameLogic.ts.
+ *
+ * Changes:
+ * - 2026-09-10: Created.
+ * - 2026-12-08: Header added.
+ */
 import { describe, it, expect } from 'vitest';
 import { getAttackValue, getRankValue, isSelectionValid, calculateBlowDamage, isSuitImmune } from '../src/gameLogic';
 import type { Card as CardType, Suit, Rank as RankType, TurnPhase } from '../src/types';

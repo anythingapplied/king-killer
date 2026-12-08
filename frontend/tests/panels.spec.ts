@@ -1,3 +1,10 @@
+/**
+ * panels.spec.ts - Browser tests: log and chat dock beside the board on wide screens, overlay on narrow ones.
+ *
+ * Changes:
+ * - 2026-09-28: Created.
+ * - 2026-12-08: Header added.
+ */
 // The fixture boots a fresh API for each test; see tests/fixtures.ts.
 import { test, expect, DEV_URL } from './fixtures';
 import type { Page } from '@playwright/test';

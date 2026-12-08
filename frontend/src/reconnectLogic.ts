@@ -1,3 +1,10 @@
+/**
+ * reconnectLogic.ts - Decides which buffered actions to replay after a reconnect.
+ *
+ * Changes:
+ * - 2026-09-16: Created.
+ * - 2026-12-08: Header added.
+ */
 import type { GameAction } from './types';
 
 /**

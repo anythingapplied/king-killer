@@ -1,3 +1,10 @@
+/**
+ * gameLogic.ts - Client copies of the server's combo and damage rules, used to grey out illegal cards.
+ *
+ * Changes:
+ * - 2026-09-10: Created.
+ * - 2026-12-08: Header added.
+ */
 // MIRRORS king-killer-core/src/lib.rs. These functions re-implement the server's
 // rules so the UI can grey out illegal cards before anything is sent, but the
 // server is the only authority — and it rejects bad actions *silently*, so a

@@ -1,3 +1,10 @@
+/**
+ * spectatorLabel.ts - Numbers spectators among the watchers rather than by seat.
+ *
+ * Changes:
+ * - 2026-09-17: Created.
+ * - 2026-12-08: Header added.
+ */
 import type { RoomMember } from './types';
 
 /**

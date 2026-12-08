@@ -1,3 +1,10 @@
+/**
+ * Arena.tsx - The board: the enemy, its health and attack, and the cards in play.
+ *
+ * Changes:
+ * - 2026-09-09: Created.
+ * - 2026-12-08: Header added.
+ */
 import React, { useEffect, useRef, useState } from 'react';
 import type { GameState, CombatEffect } from '../types';
 import type { KillingBlow } from '../hooks/useGameLogic';

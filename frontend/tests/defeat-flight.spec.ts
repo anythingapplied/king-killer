@@ -1,3 +1,10 @@
+/**
+ * defeat-flight.spec.ts - Browser test: a defeated enemy card flies to its pile.
+ *
+ * Changes:
+ * - 2026-09-10: Created.
+ * - 2026-12-08: Header added.
+ */
 import { type Page } from '@playwright/test';
 // The fixture boots a fresh API for each test; see tests/fixtures.ts.
 import { test, expect } from './fixtures';

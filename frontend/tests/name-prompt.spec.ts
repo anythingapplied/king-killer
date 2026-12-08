@@ -1,3 +1,10 @@
+/**
+ * name-prompt.spec.ts - Browser tests: joining by link asks for a name when none is saved.
+ *
+ * Changes:
+ * - 2026-11-25: Created.
+ * - 2026-12-08: Header added.
+ */
 // Joining by invite link asks for a name when none is saved, so a newcomer is
 // never "P2" on everyone's roster. The fixture boots a fresh API per test.
 import { type Browser } from '@playwright/test';

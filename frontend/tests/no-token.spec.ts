@@ -1,3 +1,10 @@
+/**
+ * no-token.spec.ts - Browser tests: no seat token in the page; the cookie keeps the seat across reloads.
+ *
+ * Changes:
+ * - 2026-11-29: Created.
+ * - 2026-12-08: Header added.
+ */
 // The page keeps no seat token (Standards 4.2): the browser's HttpOnly profile
 // cookie is what holds a seat. Nothing secret in storage, and a reload still
 // lands each player back in their own seat. The fixture boots the API.

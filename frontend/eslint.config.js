@@ -1,3 +1,10 @@
+/**
+ * eslint.config.js - ESLint rules for the web client (TypeScript, React hooks, Fast Refresh).
+ *
+ * Changes:
+ * - 2026-09-09: Created.
+ * - 2026-12-08: Header added.
+ */
 import js from '@eslint/js'
 import globals from 'globals'
 import reactHooks from 'eslint-plugin-react-hooks'

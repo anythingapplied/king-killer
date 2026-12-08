@@ -1,3 +1,10 @@
+/**
+ * api.test.ts - Unit tests for api.ts: request headers, error messages, unreachable server.
+ *
+ * Changes:
+ * - 2026-11-27: Created.
+ * - 2026-12-08: Header added.
+ */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch, apiPostJson, readApiErrorMessage, unreachableMessage } from '../src/api';
 

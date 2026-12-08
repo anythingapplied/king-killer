@@ -1,3 +1,10 @@
+/**
+ * turn-chime.spec.ts - Browser tests: the turn chime sounds for every seat.
+ *
+ * Changes:
+ * - 2026-09-23: Created.
+ * - 2026-12-08: Header added.
+ */
 import { type Page } from '@playwright/test';
 import { test, expect, DEV_URL } from './fixtures';
 import { joinByLink } from './helpers';

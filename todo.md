@@ -1,8 +1,7 @@
 # King Killer Project TODOs
 
-Merged from the original `todo.md` and `todo2.md`. Statuses below were checked
-against the code rather than carried over, so a few entries that had been marked
-open are now closed, and a couple that read as closed turned out to be partial.
+Open items first, finished ones under Done (newest first). Keep it current
+with every pull request.
 
 ## Open
 
@@ -22,10 +21,16 @@ open are now closed, and a couple that read as closed turned out to be partial.
 
 - [ ] **Set the VAPID secrets on Fly** (`scripts/generate_vapid_keys.js`,
       then `fly secrets set` - see the README). Web Push is built but stays
-      off until the server has a key.
+      off until the server has a key. Needs a contact email for
+      `VAPID_SUBJECT`.
+- [ ] **TypeScript 7** (Dependabot #15) - waits until typescript-eslint
+      supports it; leave the PR open until then.
 
 ## Done
 
+- [x] **Headers on every source file** (2026-12-08). Each file names its
+      purpose and keeps dated change notes (Standards 1.5). The design
+      references in `scripts/design_ref` and image assets are left as they are.
 - [x] **Unguessable deals** (2026-12-07). Live games are seeded from the OS's
       secure random source instead of the clock.
 - [x] **Daily challenge** (2026-12-07). One deal per table size (solo to

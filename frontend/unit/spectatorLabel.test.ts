@@ -1,3 +1,10 @@
+/**
+ * spectatorLabel.test.ts - Unit tests for spectatorLabel.ts.
+ *
+ * Changes:
+ * - 2026-09-17: Created.
+ * - 2026-12-08: Header added.
+ */
 import { describe, it, expect } from 'vitest';
 import { spectatorNumber } from '../src/spectatorLabel';
 

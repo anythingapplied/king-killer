@@ -1,3 +1,10 @@
+/**
+ * fixtures.ts - Playwright fixture: boots a fresh API with a throwaway database for each test.
+ *
+ * Changes:
+ * - 2026-09-23: Created.
+ * - 2026-12-08: Header added.
+ */
 import { test as base, expect } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';

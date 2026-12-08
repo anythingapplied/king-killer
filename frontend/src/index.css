@@ -1,3 +1,11 @@
+/*
+   index.css - Global styles: Tailwind, theme colours, type scale and the board layout rules.
+
+   Changes:
+   - 2026-09-09: Created.
+   - 2026-12-08: Header added.
+*/
+
 @import "tailwindcss";
 
 /* Tailwind v4 preflight no longer sets this; restore it so clickable
