@@ -12,6 +12,10 @@
 //! * All randomness goes through [`GameRng`]. Never reach for a thread RNG.
 //! * Any change to rules *or* to the RNG must bump [`RULES_VERSION`], or stored
 //!   histories will silently replay into a different game.
+//! * A change to how play goes *after* the deal must also raise
+//!   [`PLAY_RULES_SINCE`] to the new version. Replays accept every version
+//!   from `PLAY_RULES_SINCE` up, so leaving it behind would replay older games
+//!   under the new rules of play.
 //!
 //! Some rules here are mirrored in `frontend/src/gameLogic.ts` so the UI can
 //! grey out illegal plays. The server is authoritative and rejects bad actions
@@ -29,16 +33,21 @@
 //!   deals as an older version did, for a deal promised before the change
 //!   (the daily challenge); `PLAY_RULES_SINCE` marks the versions whose play
 //!   after the deal is unchanged, which replays rely on.
+//! * 2026-12-14: The docs on bumping versions now cover `PLAY_RULES_SINCE`
+//!   too (review of #38).
 
 use serde::{Deserialize, Serialize};
 
-/// Bump whenever game rules OR the deterministic RNG algorithm change.
-/// History replay and snapshot migration key off this value.
+/// Bump whenever game rules OR the deterministic RNG algorithm change. If
+/// the change touches play after the deal (not only the deal itself), raise
+/// [`PLAY_RULES_SINCE`] to the new value as well.
 pub const RULES_VERSION: u32 = 5;
 
 /// The oldest rules version whose play after the deal is the same as today's.
 /// A game started from a stored deal under any version from here up to
 /// [`RULES_VERSION`] plays out identically (version 5 changed only the deal).
+/// Replays accept exactly this range, so any change to play after the deal
+/// must raise this to the new [`RULES_VERSION`].
 pub const PLAY_RULES_SINCE: u32 = 4;
 
 /// The oldest version [`GameState::new_with_seed_under`] can deal as.

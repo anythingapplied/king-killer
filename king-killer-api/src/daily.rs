@@ -23,10 +23,13 @@
 //! * 2026-12-08: Each deal keeps the rules version it was first drawn under
 //!   (`daily_seeds.rules_version`), so a rules change never alters a deal
 //!   already in play that day.
+//! * 2026-12-14: `DailyDeal` carries its table size, and a stored rules
+//!   version the engine can't deal is an error rather than a panic (review
+//!   of #38).
 
 use std::collections::HashMap;
 
-use king_killer_core::{GameState, GameStatus, RULES_VERSION};
+use king_killer_core::{GameState, GameStatus, OLDEST_DEALABLE_VERSION, RULES_VERSION};
 use serde::Serialize;
 use sqlx::SqlitePool;
 
@@ -40,23 +43,28 @@ pub fn today() -> String {
     time::OffsetDateTime::now_utc().date().to_string()
 }
 
-/// One day's deal for one table size.
+/// One day's deal for one table size. Built only by [`seed_for`], which
+/// checks the rules version, so [`DailyDeal::deal`] can't panic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DailyDeal {
     pub seed: u64,
+    /// The table size it was drawn for: a deal is dealt only at its own size.
+    pub player_count: u32,
     /// The rules version it was first drawn under, and is dealt under all day.
     pub rules_version: u32,
 }
 
 impl DailyDeal {
-    /// The starting state, dealt as its rules version deals.
-    pub fn deal(self, player_count: u32) -> GameState {
-        GameState::new_with_seed_under(self.seed, player_count, self.rules_version)
+    /// The starting state, dealt at its own size as its rules version deals.
+    pub fn deal(self) -> GameState {
+        GameState::new_with_seed_under(self.seed, self.player_count, self.rules_version)
     }
 }
 
 /// `day`'s deal for `player_count` players, drawn (under today's rules) the
-/// first time it's asked for.
+/// first time it's asked for. A stored rules version this build can't deal -
+/// a row written by a newer build, say, before a rollback - is an error, so
+/// the caller can answer cleanly instead of panicking in the deal.
 pub async fn seed_for(db: &SqlitePool, day: &str, player_count: u32) -> Result<DailyDeal, sqlx::Error> {
     let fresh: u64 = rand::random();
     // OR IGNORE: if two tables ask at once, the first draw wins for both.
@@ -74,8 +82,17 @@ pub async fn seed_for(db: &SqlitePool, day: &str, player_count: u32) -> Result<D
             .fetch_one(db)
             .await?;
     let rules_version = u32::try_from(rules_version)
-        .map_err(|_| sqlx::Error::Decode(format!("daily deal {day}/{player_count} has rules version {rules_version}").into()))?;
-    Ok(DailyDeal { seed: seed as u64, rules_version })
+        .ok()
+        .filter(|version| (OLDEST_DEALABLE_VERSION..=RULES_VERSION).contains(version))
+        .ok_or_else(|| {
+            sqlx::Error::Decode(
+                format!(
+                    "daily deal {day}/{player_count} has rules version {rules_version}; this build deals {OLDEST_DEALABLE_VERSION} to {RULES_VERSION}"
+                )
+                .into(),
+            )
+        })?;
+    Ok(DailyDeal { seed: seed as u64, player_count, rules_version })
 }
 
 /// Whether `seed` is one of today's challenge deals, which must stay secret
@@ -314,10 +331,11 @@ mod tests {
         pool
     }
 
-    /// Plays `seed` to the end in room `id` with a simple, repeatable player,
-    /// recording history as the server does.
-    async fn play(db: &SqlitePool, id: &str, seed: u64, players: u32) -> GameState {
-        let game = GameState::new_with_seed(seed, players);
+    /// Plays `deal` to the end in room `id` with a simple, repeatable player,
+    /// recording history as the server does. Dealt the way `create_game`
+    /// deals it, under its own rules version.
+    async fn play(db: &SqlitePool, id: &str, deal: DailyDeal) -> GameState {
+        let game = deal.deal();
         // History rows need their room (a foreign key), as on the server.
         sqlx::query("INSERT INTO games (id, state_json) VALUES (?1, '{}')").bind(id).execute(db).await.unwrap();
         record_deal(db, id, &game).await;
@@ -359,13 +377,40 @@ mod tests {
     #[tokio::test]
     async fn a_deal_drawn_before_a_rules_change_keeps_its_old_rules() {
         let db = db().await;
+        // A seed whose version 4 solo hand has no Diamond, so the old deal and
+        // today's deal of it differ: dealing it the new way would show.
+        let seed = crate::test_support::solo_seed_without_v4_diamond();
         // Drawn before the column existed, so it reads as version 4.
-        sqlx::query("INSERT INTO daily_seeds (day, player_count, seed) VALUES (?1, 1, 42)").bind(DAY).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO daily_seeds (day, player_count, seed) VALUES (?1, 1, ?2)")
+            .bind(DAY)
+            .bind(seed as i64)
+            .execute(&db)
+            .await
+            .unwrap();
         let old = seed_for(&db, DAY, 1).await.unwrap();
-        assert_eq!(old, DailyDeal { seed: 42, rules_version: 4 });
-        assert_eq!(old.deal(1).players[0].hand, GameState::new_with_seed_under(42, 1, 4).players[0].hand);
+        assert_eq!(old, DailyDeal { seed, player_count: 1, rules_version: 4 });
+        let dealt = old.deal();
+        assert_eq!(dealt.version, 4);
+        assert!(!crate::test_support::opens_with_diamond(&dealt), "dealt under version 4, not today's rules");
+        assert_ne!(dealt.players[0].hand, GameState::new_with_seed(seed, 1).players[0].hand);
         // A deal first drawn now is dealt under today's rules.
         assert_eq!(seed_for(&db, DAY, 2).await.unwrap().rules_version, RULES_VERSION);
+    }
+
+    #[tokio::test]
+    async fn a_rules_version_this_build_cannot_deal_is_an_error_not_a_panic() {
+        let db = db().await;
+        for (size, version) in [(1, i64::from(RULES_VERSION) + 1), (2, i64::from(OLDEST_DEALABLE_VERSION) - 1), (3, -1)] {
+            sqlx::query("INSERT INTO daily_seeds (day, player_count, seed, rules_version) VALUES (?1, ?2, 7, ?3)")
+                .bind(DAY)
+                .bind(size)
+                .bind(version)
+                .execute(&db)
+                .await
+                .unwrap();
+            let error = seed_for(&db, DAY, size).await.expect_err("an undealable version is refused");
+            assert!(error.to_string().contains(&format!("rules version {version}")), "{error}");
+        }
     }
 
     #[tokio::test]
@@ -380,15 +425,15 @@ mod tests {
     #[tokio::test]
     async fn only_the_first_finish_of_the_days_deal_is_scored() {
         let db = db().await;
-        let seed = seed_for(&db, DAY, 1).await.unwrap().seed;
-        let game = play(&db, "R1", seed, 1).await;
+        let deal = seed_for(&db, DAY, 1).await.unwrap();
+        let game = play(&db, "R1", deal).await;
         assert!(record(&db, DAY, "R1", &game, &[Some(1)]).await.unwrap(), "Ann's first finish");
-        let again = play(&db, "R2", seed, 1).await;
+        let again = play(&db, "R2", deal).await;
         assert!(!record(&db, DAY, "R2", &again, &[Some(1)]).await.unwrap(), "Ann again: not scored");
         assert!(record(&db, DAY, "R2", &again, &[Some(2)]).await.unwrap(), "Bob's first");
         assert!(!record(&db, DAY, "R3", &again, &[None]).await.unwrap(), "nobody to credit");
 
-        let other = play(&db, "R4", seed ^ 1, 1).await;
+        let other = play(&db, "R4", DailyDeal { seed: deal.seed ^ 1, ..deal }).await;
         assert!(!record(&db, DAY, "R4", &other, &[Some(3)]).await.unwrap(), "not the day's deal");
 
         let board = boards(&db, DAY).await.unwrap();
@@ -407,10 +452,10 @@ mod tests {
     #[tokio::test]
     async fn a_table_is_scored_only_if_nobody_at_it_has_finished_yet() {
         let db = db().await;
-        let seed = seed_for(&db, DAY, 2).await.unwrap().seed;
-        let game = play(&db, "T1", seed, 2).await;
+        let deal = seed_for(&db, DAY, 2).await.unwrap();
+        let game = play(&db, "T1", deal).await;
         assert!(record(&db, DAY, "T1", &game, &[Some(1), Some(2)]).await.unwrap());
-        let again = play(&db, "T2", seed, 2).await;
+        let again = play(&db, "T2", deal).await;
         assert!(!record(&db, DAY, "T2", &again, &[Some(3), Some(2)]).await.unwrap(), "Bob already finished");
         assert!(!record(&db, DAY, "T2", &again, &[Some(3), Some(3)]).await.unwrap(), "one person, two hands");
         let board = boards(&db, DAY).await.unwrap();

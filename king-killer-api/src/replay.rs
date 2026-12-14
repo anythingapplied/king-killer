@@ -19,6 +19,8 @@
 //! * 2026-12-07: `turns`, for ranking the daily challenge.
 //! * 2026-12-08: Accepts any version from `PLAY_RULES_SINCE` up, since
 //!   version 5 changed only the deal and a replay starts from the stored one.
+//! * 2026-12-14: The version 4 replay test uses a real version 4 solo deal
+//!   (review of #38).
 
 use std::collections::HashMap;
 
@@ -179,7 +181,12 @@ mod tests {
     /// it plays its first card, sometimes yields, takes moves back, and
     /// discards everything when hit. Returns the rows and the final table.
     fn play_out(players: u32, seed: u64) -> (Vec<(String, String, i64)>, GameState) {
-        let start = GameState::new_with_seed(seed, players);
+        play_out_under(players, seed, RULES_VERSION)
+    }
+
+    /// [`play_out`] for a deal made under `rules_version`.
+    fn play_out_under(players: u32, seed: u64, rules_version: u32) -> (Vec<(String, String, i64)>, GameState) {
+        let start = GameState::new_with_seed_under(seed, players, rules_version);
         let version = i64::from(start.version);
         let mut rows = vec![(DEAL_ROW.to_string(), serde_json::to_string(&start).unwrap(), version)];
         let mut room = scratch_room(start);
@@ -283,10 +290,19 @@ mod tests {
     #[test]
     fn games_from_older_rules_with_todays_play_still_replay() {
         // Version 5 changed only the deal, so a game recorded under 4 replays.
-        let (mut rows, _) = play_out(2, 11);
-        rows.iter_mut().for_each(|row| row.2 = 4);
-        assert!(!matches!(build(rows.clone()), Replay::OldRules | Replay::NotRecorded));
-        rows.iter_mut().for_each(|row| row.2 = 3);
+        // A solo seed with no Diamond under version 4 makes the stored deal
+        // differ from today's deal of the same seed, so the replay must start
+        // from the stored deal to end where the table did.
+        let seed = crate::test_support::solo_seed_without_v4_diamond();
+        let (mut rows, end) = play_out_under(1, seed, 4);
+        assert_eq!(end.version, 4);
+        assert!(rows.iter().all(|row| row.2 == 4), "every row recorded under version 4");
+        let Replay::Ready(frames) = build(rows.clone()) else { panic!("a version 4 game should replay") };
+        assert_eq!(frames[0].game.players[0].hand, GameState::new_with_seed_under(seed, 1, 4).players[0].hand);
+        assert_ne!(frames[0].game.players[0].hand, GameState::new_with_seed(seed, 1).players[0].hand);
+        assert_eq!(without_log(&frames.last().unwrap().game), without_log(&end));
+        // Versions before PLAY_RULES_SINCE are still refused.
+        rows.iter_mut().for_each(|row| row.2 = i64::from(PLAY_RULES_SINCE) - 1);
         assert!(matches!(build(rows), Replay::OldRules));
     }
 

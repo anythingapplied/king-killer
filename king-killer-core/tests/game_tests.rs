@@ -1,3 +1,13 @@
+//! Rules engine tests: deals, plays, suit powers, Jesters, undo, the log,
+//! and the determinism that replays rely on.
+//!
+//! # Changes
+//!
+//! * 2026-09-09: Created.
+//! * 2026-12-08: Solo deals always open with a Diamond (rules version 5).
+//! * 2026-12-14: Header added; the version reminder also pins
+//!   `PLAY_RULES_SINCE` (review of #38).
+
 use king_killer_core::*;
 
 #[test]
@@ -199,6 +209,9 @@ fn test_actions_replay_from_seed() {
         serde_json::to_string(&game).unwrap()
     );
     assert_eq!(RULES_VERSION, 5, "bump when rules or RNG change");
+    // Replays accept every version from PLAY_RULES_SINCE up. Raise it to the
+    // new RULES_VERSION whenever play after the deal changes, not just the deal.
+    assert_eq!(PLAY_RULES_SINCE, 4, "raise when play after the deal changes");
 }
 
 #[test]

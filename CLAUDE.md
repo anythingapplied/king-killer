@@ -16,7 +16,9 @@ record an approved deviation in the affected file's header.
 ## Repository rules
 
 - **Determinism:** all randomness goes through `GameRng`; any change to the
-  rules or the RNG bumps `RULES_VERSION` (README, "Things that will bite you").
+  rules or the RNG bumps `RULES_VERSION`, and a change to play after the deal
+  also raises `PLAY_RULES_SINCE` to match (README, "Things that will bite
+  you").
 - **Identity comes from the server:** a person and their seat from the
   `HttpOnly` profile cookie; seat tokens never reach the page. Never trust a
   seat or player sent in a payload, and never store a secret in the browser.
@@ -24,7 +26,10 @@ record an approved deviation in the affected file's header.
   carries `X-Requested-With: king-killer`; client REST calls go through
   `frontend/src/api.ts`, never `fetch` directly.
 - **Migrations are forever:** never edit one that has shipped (sqlx checksums
-  the bytes); add a new one. They stay LF (`.gitattributes`).
+  the bytes); add a new one. They stay LF (`.gitattributes`). They only add
+  (tables, columns with defaults, indexes), never drop or rename: the server
+  ignores migrations it doesn't know, so a rollback to an older image runs
+  against the newer schema.
 - **Room fields need `#[serde(default)]`:** the whole `Room` is one JSON column.
 - **Exact versions** in `Cargo.toml` and `package.json`; Dependabot proposes
   upgrades.
