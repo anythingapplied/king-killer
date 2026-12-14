@@ -18,6 +18,13 @@ with every pull request.
 
 ## Done
 
+- [x] **Review fixes for the solo Diamond rule** (2026-12-14). The version
+      docs and a reminder test now cover `PLAY_RULES_SINCE`; a daily deal
+      with a rules version this build can't deal is a clean error, not a
+      crash; a daily deal carries its table size; the old-rules tests use a
+      deal that really differs; the engine tests got a header; and the server
+      ignores migrations it doesn't know, so an older image can be rolled
+      back to.
 - [x] **A solo hand always opens with a Diamond** (2026-12-08, rules
       version 5). The Tavern deck is reshuffled from the deal's own RNG until
       the opening hand holds one. Daily challenges drawn before the change

@@ -63,7 +63,9 @@ and port 3000 free. Every test owns that port, so they run one at a time.
 `(seed, RULES_VERSION, ordered actions)`, which is what the `game_history` table
 stores. All randomness goes through `GameRng`. **Any change to the rules or to
 the RNG must bump `RULES_VERSION`** in `king-killer-core/src/lib.rs`, or stored
-histories will silently replay into a different game.
+histories will silently replay into a different game. **If the change touches
+play after the deal, also raise `PLAY_RULES_SINCE` to the new version**:
+replays accept every version from it up (see below).
 
 Replays depend on this. Each deal's starting state is stored as a `deal` row
 in `game_history`, and `GET /api/game/{id}/replay/{seed}` runs the rows after
@@ -213,6 +215,12 @@ release that migrates data. `fly.toml` sets
 `auto_stop_machines` with `min_machines_running = 0`, which is the other half of
 the idle-shutdown behaviour above. The database lives on a mounted volume at
 `/data`.
+
+**Rolling back.** An older image can be deployed over a newer one: the server
+ignores migrations in the database that it doesn't know, which is safe because
+migrations only ever add (CLAUDE.md). The older build doesn't use the newer
+tables or columns, and replays of games recorded under newer rules answer
+"played under older rules" until the newer image is back.
 
 ### Past games on the leaderboard (one-off)
 

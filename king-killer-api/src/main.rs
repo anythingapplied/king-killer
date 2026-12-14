@@ -89,6 +89,10 @@
 //!   when a game started.
 //! * 2026-12-08: A daily deal is dealt under the rules version it was first
 //!   drawn under (`daily::DailyDeal`).
+//! * 2026-12-14: `run_migrations` ignores migrations the database has that
+//!   this build doesn't, so an older image can be rolled back to; a daily
+//!   deal this build can't deal answers with an error; `test_support` for
+//!   tests. Review of #38.
 
 mod admin;
 mod backfill;
@@ -98,6 +102,8 @@ mod profiles;
 mod push;
 mod replay;
 mod retention;
+#[cfg(test)]
+mod test_support;
 
 use axum::{
     extract::Query,
@@ -763,6 +769,19 @@ async fn record_deal(db: &SqlitePool, game_id: &str, game: &GameState) {
     }
 }
 
+/// Brings the database up to this build's schema.
+///
+/// A database may hold migrations this build doesn't know: rolling back to an
+/// older image after a newer one migrated it. sqlx refuses to start then,
+/// which would leave the site down until a newer image ships, so they are
+/// ignored. Safe because migrations only ever add (CLAUDE.md, "Migrations are
+/// forever"): an older build simply doesn't use the newer tables and columns.
+async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.set_ignore_missing(true);
+    migrator.run(pool).await
+}
+
 /// One `game_history` row, under `game`'s seed and rules version. A failure
 /// is logged, not raised: the table plays on and only the history misses it.
 async fn insert_history_row(db: &SqlitePool, game_id: &str, action_type: &str, action_json: &str, game: &GameState) {
@@ -1390,10 +1409,7 @@ async fn main() {
         .await
         .expect("Failed to connect to SQLite");
 
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    run_migrations(&pool).await.expect("Failed to run migrations");
 
     // `king-killer-api backfill-results [--apply] [--alias OLD=NEW]...`: a one-off that credits
     // games finished before the leaderboard existed, then exits (`backfill`).
@@ -1610,7 +1626,7 @@ async fn create_game(
                 tracing::error!("could not read today's challenge: {error}");
                 api_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Today's challenge is unavailable right now")
             })?;
-            deal.deal(payload.num_players)
+            deal.deal()
         }
         None => fresh_game(payload.num_players),
     };
@@ -4865,6 +4881,66 @@ mod tests {
         assert_eq!(body["day"], daily::today());
         assert_eq!(body["boards"].as_array().unwrap().len(), 4);
         assert!(body["mine"].is_null(), "no profile, nothing of mine");
+    }
+
+    #[tokio::test]
+    async fn an_older_build_starts_on_a_database_a_newer_one_migrated() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        run_migrations(&pool).await.unwrap();
+        // A migration from a newer build that this one doesn't have.
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+             VALUES (99991231000000, 'from a newer build', 1, X'00', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // sqlx's default refuses to start; the server's own run doesn't.
+        assert!(sqlx::migrate!("./migrations").run(&pool).await.is_err(), "the default would keep the site down");
+        run_migrations(&pool).await.expect("a rollback starts");
+        run_migrations(&pool).await.expect("and again: safe to run twice");
+    }
+
+    #[tokio::test]
+    async fn a_daily_deal_drawn_under_older_rules_is_dealt_under_them() {
+        let state = test_state().await;
+        // Today's solo row predates version 5, and its seed opens with no
+        // Diamond under version 4, so dealing it under today's rules would show.
+        let seed = test_support::solo_seed_without_v4_diamond();
+        sqlx::query("INSERT INTO daily_seeds (day, player_count, seed, rules_version) VALUES (?1, 1, ?2, 4)")
+            .bind(daily::today())
+            .bind(seed as i64)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let created = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 1, player_name: None, daily: true }))
+            .await
+            .unwrap()
+            .0;
+        let rooms = state.rooms.read().unwrap();
+        let game = &rooms[&created.id].game;
+        assert_eq!(game.seed, seed);
+        assert_eq!(game.version, 4);
+        assert_eq!(game.players[0].hand, GameState::new_with_seed_under(seed, 1, 4).players[0].hand);
+        assert!(!test_support::opens_with_diamond(game), "the old deal, not today's");
+    }
+
+    #[tokio::test]
+    async fn a_daily_deal_this_build_cannot_deal_is_a_clean_error() {
+        let state = test_state().await;
+        // Written by a newer build, then rolled back to this one.
+        sqlx::query("INSERT INTO daily_seeds (day, player_count, seed, rules_version) VALUES (?1, 1, 7, ?2)")
+            .bind(daily::today())
+            .bind(king_killer_core::RULES_VERSION + 1)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let err = create_game(State(state.clone()), Json(CreateGameRequest { num_players: 1, player_name: None, daily: true }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(err.1.0.message, "Today's challenge is unavailable right now");
+        assert!(state.rooms.read().unwrap().is_empty(), "no room is left behind");
     }
 
     // ---- Linking another device with a one-time code ----

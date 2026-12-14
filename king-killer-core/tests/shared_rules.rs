@@ -8,6 +8,11 @@
 //!
 //! Both suites read the same file, so a case added in one place has to hold in
 //! both. `frontend/unit/sharedRules.test.ts` is the other half.
+//!
+//! # Changes
+//!
+//! * 2026-09-18: Created.
+//! * 2026-12-14: Changes list added.
 
 use king_killer_core::{Card, GameState, Rank, Suit};
 use serde::Deserialize;
