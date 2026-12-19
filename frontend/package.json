@@ -12,7 +12,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "framer-motion": "14.14.0",
+    "framer-motion": "15.0.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
