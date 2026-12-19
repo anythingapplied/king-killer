@@ -7,16 +7,16 @@ edition = "2024"
 # never something a fresh resolve picks up on its own. Dependabot proposes them.
 [dependencies]
 axum = { version = "=0.8.9", features = ["ws", "macros"] }
-tokio = { version = "=1.54.1", features = ["full"] }
+tokio = { version = "=1.54.2", features = ["full"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sqlx = { version = "=0.9.1", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 tower-http = { version = "=0.7.1", features = ["fs"] }
 king-killer-core = { path = "../king-killer-core" }
-tracing = "=0.1.44"
-tracing-subscriber = "=0.3.23"
+tracing = "=0.1.45"
+tracing-subscriber = "=0.3.24"
 futures = "=0.3.34"
-rand = "=0.10.4"
+rand = "=0.10.5"
 p256 = { version = "=0.14.0", features = ["ecdh", "ecdsa"] }
 hkdf = "=0.13.0"
 sha2 = "=0.11.3"
