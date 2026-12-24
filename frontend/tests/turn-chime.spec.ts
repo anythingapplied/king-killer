@@ -4,6 +4,8 @@
  * Changes:
  * - 2026-09-23: Created.
  * - 2026-12-08: Header added.
+ * - 2026-12-23: Waits out the pause after a kill, and deals again when the
+ *   table loses, so an unlucky deal no longer fails the test.
  */
 import { type Page } from '@playwright/test';
 import { test, expect, DEV_URL } from './fixtures';
@@ -51,7 +53,10 @@ const chimes = (page: Page) =>
 const myTurn = (page: Page) =>
     page.evaluate(() => /YOUR TURN|DISCARD \d+ REMAINING|CHOOSE NEXT/.test(document.querySelector('[data-testid="hand-area"]')?.innerText ?? ''));
 
+const playAgain = (page: Page) => page.getByRole('button', { name: 'Play Again' });
+
 const discardIfNeeded = async (page: Page) => {
+    if (await playAgain(page).count()) return false; // the table just lost
     const discard = page.getByRole('button', { name: /^(Confirm Discard|Discard \d+ More)$/ });
     if (!(await discard.count())) return false;
     const cards = page.locator('[data-testid="hand-area"] img');
@@ -71,7 +76,8 @@ const takeTurn = async (page: Page) => {
     if (await yieldBtn.isEnabled({ timeout: 1000 }).catch(() => false)) {
         await yieldBtn.click();
     } else {
-        const attack = page.getByRole('button', { name: /^Attack$/ });
+        // "Attack !" when the enemy is immune to the suit - still a legal play.
+        const attack = page.getByRole('button', { name: /^Attack/ });
         const cards = page.locator('[data-testid="hand-area"] img');
         const n = await cards.count();
         for (let i = 0; i < n; i++) {
@@ -101,14 +107,18 @@ test('the turn chime sounds for the host and for a joiner', async ({ browser }) 
     await joinByLink(joiner, host.url(), 'Joiner');
     await host.waitForTimeout(500);
 
-    // Play until each seat has had the turn arrive at least twice.
+    // Play until each seat has had the turn arrive at least twice. The deal is
+    // random and the play careless, so the table may lose first: then the host
+    // deals again, which can bring the turn to a seat like any move.
     const arrivals = { host: 0, joiner: 0 };
     let hostHad = await myTurn(host);
     let joinerHad = await myTurn(joiner);
-    for (let step = 0; step < 12 && (arrivals.host < 2 || arrivals.joiner < 2); step++) {
-        const actor = (await myTurn(host)) ? host : joiner;
-        await takeTurn(actor);
+    for (let step = 0; step < 40 && (arrivals.host < 2 || arrivals.joiner < 2); step++) {
+        if (await playAgain(host).count()) await playAgain(host).click();
+        else await takeTurn((await myTurn(host)) ? host : joiner);
         await host.waitForTimeout(500);
+        // A beaten enemy stays up for about two seconds, and the turn line with it.
+        for (const page of [host, joiner]) await expect(page.getByText('ENEMY DEFEATED')).toHaveCount(0);
         const hostNow = await myTurn(host);
         const joinerNow = await myTurn(joiner);
         if (hostNow && !hostHad) arrivals.host++;
