@@ -13,7 +13,7 @@
     "lab": "cargo build --release -p king-killer-core --example daily_lab && vite --mode lab --config vite.lab.ts --host 127.0.0.1 --port 5188 --strictPort"
   },
   "dependencies": {
-    "framer-motion": "14.14.0",
+    "framer-motion": "15.0.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
