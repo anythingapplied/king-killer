@@ -9,6 +9,7 @@
  * Changes:
  * - 2026-12-05: Created.
  * - 2026-12-08: A solo hand always opens with a Diamond.
+ * - 2026-12-23: The play of the game and the worst move.
  */
 import React from 'react';
 import Modal from './Modal';
@@ -110,6 +111,15 @@ const Rules: React.FC<RulesProps> = ({ onClose }) => (
                 Share the room link to fill seats; anyone who joins after the table is full watches. Use the
                 chat to plan. The host starts new games, and seats
                 are shuffled each deal.
+            </p>
+        </Section>
+
+        <Section title="After the game">
+            <p>
+                The <b>play of the game</b> is the move that raised the table’s chance of winning the most over the next
+                best option; the <b>worst move</b> gave up the most. A computer player judges them by playing on from
+                each option hundreds of times, using only what that player could see. Press Watch to see the move in the
+                replay.
             </p>
         </Section>
     </Modal>

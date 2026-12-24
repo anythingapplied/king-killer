@@ -2,6 +2,7 @@
  * App.tsx - the main menu and the game screen.
  *
  * Changes:
+ * - 2026-12-23: The play of the game and the worst move on the game-over card.
  * - 2026-12-23: The hand and buttons are off while a defeat is shown.
  * - 2026-12-07: Daily challenge from the main menu; badge and board in a challenge game.
  * - 2026-12-07: Replays, from the game-over card and My stats.
@@ -22,6 +23,7 @@ import Leaderboard from './components/Leaderboard';
 import LinkDevice from './components/LinkDevice';
 import MyStats from './components/MyStats';
 import Replay from './components/Replay';
+import PlayOfTheGame from './components/PlayOfTheGame';
 import DailyChallenge from './components/DailyChallenge';
 import Rules from './components/Rules';
 import { canRenderBoard } from './seatState';
@@ -77,8 +79,8 @@ const App: React.FC = () => {
     const [showStats, setShowStats] = useState(false);
     // Today's challenge, open on a table size; null when closed.
     const [dailyOpen, setDailyOpen] = useState<number | null>(null);
-    // The replay being watched: a room and one of its deals.
-    const [replay, setReplay] = useState<{ gameId: string; seed: string } | null>(null);
+    // The replay being watched: a room, one of its deals and the move to open on.
+    const [replay, setReplay] = useState<{ gameId: string; seed: string; step?: number } | null>(null);
     const [showRules, setShowRules] = useState(false);
     const docked = useMediaQuery(DOCK_PANELS);
 
@@ -207,7 +209,7 @@ const App: React.FC = () => {
                 <AnimatePresence>
                     {showLeaderboard && <Leaderboard key="board" onClose={() => setShowLeaderboard(false)} />}
                     {showStats && <MyStats key="stats" onClose={() => setShowStats(false)} onReplay={(gameId, seed) => setReplay({ gameId, seed })} />}
-                    {replay && <Replay key="replay" gameId={replay.gameId} seed={replay.seed} onClose={() => setReplay(null)} />}
+                    {replay && <Replay key="replay" gameId={replay.gameId} seed={replay.seed} startAt={replay.step} onClose={() => setReplay(null)} />}
                     {dailyOpen !== null && (
                         <DailyChallenge key="daily" onClose={() => setDailyOpen(null)} onPlay={(n) => { setDailyOpen(null); void createGame(n, true); }} />
                     )}
@@ -408,6 +410,15 @@ const App: React.FC = () => {
                                     {localGameState.status.Lost}
                                 </p>
                             )}
+                            {replaySeed && gameId && (
+                                <PlayOfTheGame
+                                    key={replaySeed}
+                                    gameId={gameId}
+                                    seed={replaySeed}
+                                    players={localGameState.players}
+                                    onWatch={step => setReplay({ gameId, seed: replaySeed, step })}
+                                />
+                            )}
                             <button onClick={restartTable} className="t-label w-full bg-blue-600 hover:bg-blue-500 text-white font-black py-4 sm:py-6 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border-b-4 border-blue-800 uppercase tracking-widest mb-3 sm:mb-4">Play Again</button>
                             {isHost && (
                                 <button onClick={() => setShowNewGame(true)} className="t-label w-full bg-amber-600 hover:bg-amber-500 text-white font-black py-4 sm:py-6 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border-b-4 border-amber-800 uppercase tracking-widest mb-3 sm:mb-4">New Game</button>
@@ -427,7 +438,7 @@ const App: React.FC = () => {
 
             {/* After the game-over card in the DOM, so it opens on top of it. */}
             <AnimatePresence>
-                {replay && <Replay key="replay" gameId={replay.gameId} seed={replay.seed} onClose={() => setReplay(null)} />}
+                {replay && <Replay key="replay" gameId={replay.gameId} seed={replay.seed} startAt={replay.step} onClose={() => setReplay(null)} />}
                 {dailyOpen !== null && (
                     <DailyChallenge
                         key="daily"

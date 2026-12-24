@@ -18,6 +18,11 @@ with every pull request.
 
 ## Done
 
+- [x] **The play of the game** (2026-12-23). A finished game shows its best
+      and worst move, with the table's chance of winning after each and the
+      better option: on the game-over card and in the replay, so past games
+      get one too. A bot in the rules engine judges them, using only what the
+      player could see.
 - [x] **Wrong card right after a kill** (2026-12-23). The page shows a beaten
       enemy for about two seconds, and the hand on it stayed live: a tap could
       play a different card against the next enemy, and every update from the

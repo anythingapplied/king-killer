@@ -21,9 +21,12 @@
 //!   version 5 changed only the deal and a replay starts from the stored one.
 //! * 2026-12-14: The version 4 replay test uses a real version 4 solo deal
 //!   (review of #38).
+//! * 2026-12-23: A frame remembers the move that made it, and
+//!   `moves_that_stood` lists them, for game reviews (`review.rs`).
 
 use std::collections::HashMap;
 
+use king_killer_core::bot::Move;
 use king_killer_core::{GameState, GameStatus, LogEntry, PLAY_RULES_SINCE, RULES_VERSION};
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -42,6 +45,10 @@ pub struct Frame {
     /// The table after it, with every hand and pile visible. `game_log` holds
     /// only what this move added (a replay steps through the log anyway).
     pub game: GameState,
+    /// The move itself, for `review.rs`; `None` for the deal and an undo. Not
+    /// sent to the page.
+    #[serde(skip)]
+    pub made: Option<Move>,
 }
 
 /// Why a replay can't be shown, or the replay itself.
@@ -87,7 +94,7 @@ pub fn build(rows: Vec<(String, String, i64)>) -> Replay {
     let Ok(start) = serde_json::from_str::<GameState>(first_json) else { return Replay::NotRecorded };
 
     let mut room = scratch_room(start);
-    let mut frames = vec![frame(DEAL_ROW, &room.game, 0)];
+    let mut frames = vec![frame(DEAL_ROW, &room.game, 0, None)];
     for (action_type, action_json, _) in rows.into_iter().skip(1) {
         let Ok(action) = serde_json::from_str::<GameAction>(&action_json) else { continue };
         let seat = match action {
@@ -113,7 +120,7 @@ pub fn build(rows: Vec<(String, String, i64)>) -> Replay {
             continue; // not a move; later frames carry the new name
         }
         let added = new_entries(&room.game.game_log, log_before, last_before.as_ref());
-        frames.push(frame(&action_type, &room.game, added));
+        frames.push(frame(&action_type, &room.game, added, as_move(action)));
     }
 
     if frames.last().is_some_and(|f| f.game.status == GameStatus::InProgress) {
@@ -127,15 +134,42 @@ pub fn build(rows: Vec<(String, String, i64)>) -> Replay {
 /// ones that can be undone, and any other move clears what could be), so a
 /// stack of moves, popped on each undo, leaves exactly the moves that stood.
 pub fn turns(frames: &[Frame]) -> u32 {
-    let mut stood: Vec<&str> = Vec::new();
-    for frame in frames.iter().skip(1) {
+    stood(frames).into_iter().filter(|&step| matches!(frames[step].action.as_str(), "play_cards" | "yield")).count() as u32
+}
+
+/// The moves that stood, each with the step (frame) that shows it.
+pub fn moves_that_stood(frames: &[Frame]) -> Vec<(usize, Move)> {
+    stood(frames).into_iter().filter_map(|step| Some((step, frames[step].made.clone()?))).collect()
+}
+
+/// The steps that weren't taken back.
+fn stood(frames: &[Frame]) -> Vec<usize> {
+    let mut stood = Vec::new();
+    for (step, frame) in frames.iter().enumerate().skip(1) {
         if frame.action == "undo" {
             stood.pop();
         } else {
-            stood.push(&frame.action);
+            stood.push(step);
         }
     }
-    stood.iter().filter(|a| matches!(**a, "play_cards" | "yield")).count() as u32
+    stood
+}
+
+/// The move in an action, for the ones that are moves.
+fn as_move(action: GameAction) -> Option<Move> {
+    match action {
+        GameAction::PlayCards { indices } => Some(Move::Play(indices)),
+        GameAction::Yield => Some(Move::Yield),
+        GameAction::DiscardCards { indices } => Some(Move::Discard(indices)),
+        GameAction::ChooseNextPlayer { index } => Some(Move::NextPlayer(index)),
+        GameAction::UseSoloJester => Some(Move::SoloJester),
+        GameAction::Undo
+        | GameAction::SetName { .. }
+        | GameAction::SendChat { .. }
+        | GameAction::Ping
+        | GameAction::NewGame { .. }
+        | GameAction::Reset => None,
+    }
 }
 
 /// How many entries at the end of `log` a move added. An undo restores an
@@ -145,16 +179,16 @@ fn new_entries(log: &[LogEntry], before_len: usize, before_last: Option<&LogEntr
     if log.len() > before_len && still_there { log.len() - before_len } else { log.len().min(1) }
 }
 
-fn frame(action: &str, game: &GameState, added: usize) -> Frame {
+fn frame(action: &str, game: &GameState, added: usize, made: Option<Move>) -> Frame {
     let mut game = game.clone();
     let keep = game.game_log.len().saturating_sub(added);
     game.game_log.drain(..keep);
-    Frame { action: action.to_string(), game }
+    Frame { action: action.to_string(), game, made }
 }
 
 /// A room holding just this game: `apply_action` needs one for the undo
 /// stack and renames.
-fn scratch_room(game: GameState) -> Room {
+pub fn scratch_room(game: GameState) -> Room {
     Room {
         id: String::new(),
         members: Vec::new(),
@@ -173,53 +207,11 @@ fn scratch_room(game: GameState) -> Room {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::action_type;
-    use king_killer_core::TurnPhase;
+    use crate::test_support::careless_game_under;
 
-    /// Plays a whole game through `apply_action`, recording rows the way the
-    /// server does - refused moves included - with a simple, varied player:
-    /// it plays its first card, sometimes yields, takes moves back, and
-    /// discards everything when hit. Returns the rows and the final table.
+    /// A careless game ([`careless_game_under`]) under today's rules.
     fn play_out(players: u32, seed: u64) -> (Vec<(String, String, i64)>, GameState) {
-        play_out_under(players, seed, RULES_VERSION)
-    }
-
-    /// [`play_out`] for a deal made under `rules_version`.
-    fn play_out_under(players: u32, seed: u64, rules_version: u32) -> (Vec<(String, String, i64)>, GameState) {
-        let start = GameState::new_with_seed_under(seed, players, rules_version);
-        let version = i64::from(start.version);
-        let mut rows = vec![(DEAL_ROW.to_string(), serde_json::to_string(&start).unwrap(), version)];
-        let mut room = scratch_room(start);
-        let mut step = 0u32;
-        while room.game.status == GameStatus::InProgress && step < 2000 {
-            step += 1;
-            let me = room.game.current_player_index;
-            let hand = room.game.players[me].hand.len();
-            let action = match room.game.phase {
-                _ if step.is_multiple_of(23) => GameAction::DiscardCards { indices: vec![99] }, // refused
-                _ if step.is_multiple_of(11) && !room.undo.is_empty() => GameAction::Undo,
-                TurnPhase::AwaitingNextPlayer => GameAction::ChooseNextPlayer { index: (me + 1) % players as usize },
-                TurnPhase::AwaitingDiscard { .. } => GameAction::DiscardCards { indices: (0..hand).collect() },
-                TurnPhase::AwaitingPlay if players > 1 && step.is_multiple_of(7) => GameAction::Yield,
-                TurnPhase::AwaitingPlay if hand == 0 && room.game.solo_jesters > 0 => GameAction::UseSoloJester,
-                TurnPhase::AwaitingPlay => GameAction::PlayCards { indices: vec![0] },
-            };
-            let seat = match action {
-                GameAction::Undo => room.undo.last().map(|p| p.seat),
-                _ => Some(me),
-            };
-            let _ = apply_action(&mut room, &action, seat);
-            rows.push((action_type(&action).to_string(), serde_json::to_string(&action).unwrap(), version));
-            if step == 5 {
-                let rename = GameAction::SetName { seat: 0, name: "Renamed".into() };
-                let _ = apply_action(&mut room, &rename, Some(0));
-                rows.push((action_type(&rename).to_string(), serde_json::to_string(&rename).unwrap(), version));
-                let chat = GameAction::SendChat { text: "gl".into() };
-                rows.push((action_type(&chat).to_string(), serde_json::to_string(&chat).unwrap(), version));
-            }
-        }
-        assert_ne!(room.game.status, GameStatus::InProgress, "the test player should finish a game");
-        (rows, room.game)
+        careless_game_under(players, seed, RULES_VERSION)
     }
 
     fn without_log(game: &GameState) -> serde_json::Value {
@@ -244,7 +236,7 @@ mod tests {
     }
 
     fn frame_of(action: &str) -> Frame {
-        Frame { action: action.into(), game: GameState::new_with_seed(1, 1) }
+        Frame { action: action.into(), game: GameState::new_with_seed(1, 1), made: None }
     }
 
     #[test]
@@ -255,6 +247,27 @@ mod tests {
             .collect();
         assert_eq!(turns(&frames), 3, "the undone play doesn't count; discards and Jesters aren't turns");
         assert_eq!(turns(&frames[..1]), 0);
+    }
+
+    #[test]
+    fn the_moves_that_stood_rebuild_the_game() {
+        // Moves taken back are left out, and what remains still ends the game
+        // exactly where the table did.
+        let mut undone = 0;
+        for seed in 1..40 {
+            let (rows, end) = play_out(1 + (seed % 4) as u32, seed);
+            let Replay::Ready(frames) = build(rows) else { panic!("no replay") };
+            let mut game = frames[0].game.clone();
+            let moves = moves_that_stood(&frames);
+            for (step, made) in &moves {
+                made.apply(&mut game).unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
+            }
+            assert_eq!(game.status, end.status, "seed {seed}");
+            assert_eq!(game.tavern_deck, end.tavern_deck, "seed {seed}");
+            assert_eq!(game.discard_pile, end.discard_pile, "seed {seed}");
+            undone += frames.len() - 1 - moves.len();
+        }
+        assert!(undone > 0, "some games should have an undo in them");
     }
 
     #[test]
@@ -294,7 +307,7 @@ mod tests {
         // differ from today's deal of the same seed, so the replay must start
         // from the stored deal to end where the table did.
         let seed = crate::test_support::solo_seed_without_v4_diamond();
-        let (mut rows, end) = play_out_under(1, seed, 4);
+        let (mut rows, end) = careless_game_under(1, seed, 4);
         assert_eq!(end.version, 4);
         assert!(rows.iter().all(|row| row.2 == 4), "every row recorded under version 4");
         let Replay::Ready(frames) = build(rows.clone()) else { panic!("a version 4 game should replay") };

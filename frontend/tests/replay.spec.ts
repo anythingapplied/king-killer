@@ -6,6 +6,7 @@
 // this checks the page end to end. The fixture boots a fresh API.
 //
 // Changes:
+// - 2026-12-23: The game-over card's review, and its Watch button.
 // - 2026-12-07: Created.
 import { test, expect, DEV_URL } from './fixtures';
 
@@ -39,10 +40,22 @@ test('a finished game can be replayed from the game-over card', async ({ page })
     }), id);
     expect(outcome).not.toBe('"InProgress"');
 
-    await page.getByTestId('replay-open').click();
+    // The review arrives by itself. A player this careless always has a worst
+    // move; Watch opens the replay on it, with the verdict beside the board.
+    const worst = page.getByTestId('review-worst');
+    await expect(worst).toBeVisible({ timeout: 45_000 });
+    await expect(worst).toContainText(/\d+% to win/);
+    await page.getByTestId('review-worst-watch').click();
     const replay = page.getByTestId('replay');
+    await expect(page.getByTestId('replay-step')).toHaveText(/^Move \d+ of \d+$/);
+    await expect(replay.getByTestId('review-worst')).toBeVisible();
+    await replay.getByRole('button', { name: 'Close' }).click();
+    await expect(replay).toHaveCount(0);
+
+    await page.getByTestId('replay-open').click();
     await expect(page.getByTestId('replay-step')).toHaveText('The deal');
     await expect(page.getByTestId('replay-hands')).toBeVisible();
+    await expect(replay.getByTestId('review-worst')).toBeVisible();
     await page.getByTestId('replay-next').click();
     await expect(page.getByTestId('replay-step')).toHaveText(/^Move 1 of \d+$/);
     await expect(page.getByTestId('replay-events')).toContainText('played');

@@ -4,3 +4,9 @@ members = [
     "king-killer-api",
 ]
 resolver = "2"
+
+# The rules crate is optimized even in development builds: reviewing a finished
+# game (`king-killer-core/src/review.rs`) plays out thousands of games, which
+# takes minutes unoptimized. The browser tests run a development build.
+[profile.dev.package.king-killer-core]
+opt-level = 3

@@ -5,6 +5,7 @@
 //! |---|---|
 //! | Rooms (`games`: members' names, chat, push subscriptions, game state) | `updated_at` - the last action in the room |
 //! | Action history (`game_history`) | `created_at`, and with its room |
+//! | Game reviews (`game_reviews`) | `created_at`, and with its room |
 //! | Finished games (`game_results`, `game_result_players`) | `finished_at` |
 //! | Daily challenges (`daily_results`, `daily_result_players`) | `finished_at` |
 //! | Daily deals (`daily_seeds`) | `created_at` |
@@ -27,6 +28,7 @@
 //!   link codes.
 //! * 2026-12-07: Daily challenge results and deals, and a profile is kept
 //!   while a daily result needs it.
+//! * 2026-12-23: Game reviews.
 
 use std::time::Duration;
 
@@ -70,6 +72,11 @@ pub async fn sweep(db: &SqlitePool, now: &str) -> Result<Swept, sqlx::Error> {
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    // So do reviews of its games.
+    sqlx::query("DELETE FROM game_reviews WHERE created_at < ?1 OR game_id IN (SELECT id FROM games WHERE updated_at < ?1)")
+        .bind(&cutoff)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM games WHERE updated_at < ?1").bind(&cutoff).execute(&mut *tx).await?;
 
     // Players first, then the result rows (no reliance on foreign-key cascades).
@@ -220,6 +227,18 @@ mod tests {
         assert_eq!(ids(&db, "SELECT day FROM daily_seeds").await, ["2026-11-27"]);
         assert_eq!(ids(&db, "SELECT day FROM daily_results").await, ["2026-11-27"]);
         assert_eq!(ids(&db, "SELECT name FROM players ORDER BY id").await, ["Kept", "Active", "Legacy"]);
+    }
+
+    #[tokio::test]
+    async fn game_reviews_go_with_their_room_or_once_old() {
+        let db = db().await;
+        seed(&db).await;
+        exec(&db, &format!(
+            "INSERT INTO game_reviews (game_id, seed, method, review_json, created_at) VALUES \
+             ('OLD001', 1, 1, '{{}}', '{KEPT}'), ('NEW001', 2, 1, '{{}}', '{OLD}'), ('NEW001', 3, 1, '{{}}', '{KEPT}')"
+        )).await;
+        sweep(&db, NOW).await.unwrap();
+        assert_eq!(ids(&db, "SELECT game_id || seed FROM game_reviews").await, ["NEW0013"]);
     }
 
     #[tokio::test]

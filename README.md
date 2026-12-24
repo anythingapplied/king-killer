@@ -80,6 +80,16 @@ so `build` accepts any version from `PLAY_RULES_SINCE` up. A daily challenge
 keeps the version it was first drawn under (`daily_seeds.rules_version`) and is
 dealt with `GameState::new_with_seed_under`, so a deal never changes mid-day.
 
+**The play of the game is judged by a bot.** `GET /api/game/{id}/review/{seed}`
+names a finished game's best and worst move. `king-killer-core/src/review.rs`
+takes each decision, re-deals every card that player couldn't see, and lets
+`bot.rs` play on from each option; the share of games won is that option's
+chance. It is made in the background on the first request (`202`, then `200`),
+one at a time, and kept in `game_reviews`. **A change to the rules, the bot or
+the judging must bump `REVIEW_METHOD`**, or old reviews stay as they were; the
+bot's settings were tuned to today's rules, and a test fails if it stops
+winning. It hides today's challenge exactly as the replay does.
+
 **The board can be behind the server.** After a kill the page stays on the
 beaten enemy for about two seconds (`frontend/src/defeatHold.ts`), while the
 server has moved on. Cards are sent by their place in the hand, so no move may
@@ -173,7 +183,7 @@ e-mail, no accounts, no addresses in the database.
 
 **How long it's kept: 3 years after last use.** A room (with its chat,
 members' names and push subscriptions) goes 3 years after its last action, an
-action-history row 3 years after it was written, a finished game 3 years after
+action-history row or a game's review 3 years after it was written, a finished game 3 years after
 it ended, and a player profile 3 years after it was last used, once no kept
 result needs it. The server sweeps at startup and daily
 (`king-killer-api/src/retention.rs`), so the leaderboard covers the last three
