@@ -1,3 +1,12 @@
+/**
+ * HandArea.tsx - this player's hand and the line above it that says whose
+ * move it is.
+ *
+ * Changes:
+ * - 2026-09-09: Created.
+ * - 2026-12-23: Header added. The hand is off while a defeat is shown, and
+ *   the line says so.
+ */
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import type { Card as CardType, Suit, TurnPhase } from '../types';
 import { isSelectionValid } from '../gameLogic';
@@ -107,6 +116,8 @@ interface HandAreaProps {
     sortedHand: { card: CardType, originalIndex: number }[];
     maxHandSize: number;
     isMyTurn: boolean;
+    /** The board is still showing a beaten enemy, so nothing can be played. */
+    boardHeld: boolean;
     selectedIndices: number[];
     damageNeeded: number;
     currentDiscardValue: number;
@@ -124,7 +135,7 @@ interface HandAreaProps {
 }
 
 const HandArea: React.FC<HandAreaProps> = ({
-    sortedHand, maxHandSize, isMyTurn, selectedIndices,
+    sortedHand, maxHandSize, isMyTurn, boardHeld, selectedIndices,
     damageNeeded, currentDiscardValue, phase, enemySuit, isJesterActive,
     onCardClick, actualHand, currentPlayerIndex, discardRemaining, playerNames, cardsReturning
 }) => {
@@ -138,24 +149,26 @@ const HandArea: React.FC<HandAreaProps> = ({
     const currentSelection = selectedIndices.map(idx => actualHand[idx]).filter(Boolean) as CardType[];
     const isDiscarding = damageNeeded > 0;
     const isChoosing = phase === 'AwaitingNextPlayer';
-    const canInteract = isMyTurn && !isChoosing;
+    const canInteract = isMyTurn && !isChoosing && !boardHeld;
 
     // The hand can briefly hold more than the limit is not possible, but a
     // stale/short max_hand_size must never clip real cards off the row.
     const slotCount = Math.max(maxHandSize, sortedHand.length, 1);
     const waitingOn = playerNames[currentPlayerIndex] || `P${currentPlayerIndex + 1}`;
 
-    const statusText = isChoosing
-        ? (isMyTurn ? 'CHOOSE NEXT PLAYER' : 'JESTER CHOOSING…')
-        : isDiscarding
-            ? (isMyTurn ? `DISCARD ${discardRemaining} REMAINING` : `${waitingOn} DISCARDING…`)
-            : (isMyTurn ? 'YOUR TURN' : `WAITING FOR ${waitingOn}…`);
+    const statusText = boardHeld
+        ? 'ENEMY DEFEATED'
+        : isChoosing
+            ? (isMyTurn ? 'CHOOSE NEXT PLAYER' : 'JESTER CHOOSING…')
+            : isDiscarding
+                ? (isMyTurn ? `DISCARD ${discardRemaining} REMAINING` : `${waitingOn} DISCARDING…`)
+                : (isMyTurn ? 'YOUR TURN' : `WAITING FOR ${waitingOn}…`);
 
     return (
         <div data-testid="hand-area" className="flex flex-col items-center relative px-2 sm:px-4 pb-1.5">
             {/* Status Indicator Above Hand */}
             <div className="hand-status flex items-center justify-center pt-1.5 sm:pt-2">
-                <div className={`t-label px-4 sm:px-10 py-1 sm:py-1.5 rounded-full font-black border shadow-xl text-center max-w-full truncate transition-all duration-300 ${isChoosing ? 'bg-purple-600 border-purple-400 text-white' : isDiscarding ? 'bg-red-600 border-red-400 text-white animate-pulse' : isMyTurn ? 'bg-blue-600 border-blue-400 text-white shadow-lg' : 'bg-slate-800 border-slate-700 text-slate-500 opacity-60'}`}>
+                <div className={`t-label px-4 sm:px-10 py-1 sm:py-1.5 rounded-full font-black border shadow-xl text-center max-w-full truncate transition-all duration-300 ${boardHeld ? 'bg-amber-600 border-amber-400 text-white' : isChoosing ? 'bg-purple-600 border-purple-400 text-white' : isDiscarding ? 'bg-red-600 border-red-400 text-white animate-pulse' : isMyTurn ? 'bg-blue-600 border-blue-400 text-white shadow-lg' : 'bg-slate-800 border-slate-700 text-slate-500 opacity-60'}`}>
                     {statusText}
                 </div>
             </div>

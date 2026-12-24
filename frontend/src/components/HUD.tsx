@@ -3,6 +3,7 @@
  * buttons for the log, chat, rules and the rest.
  *
  * Changes:
+ * - 2026-12-23: The solo Jester is off while a defeat is shown.
  * - 2026-12-07: "Daily" badge on a room playing the day's challenge.
  * - 2026-12-05: "?" button opens How to play.
  */
@@ -41,6 +42,8 @@ interface HUDProps {
     onUndoClick: () => void;
     unreadChat: number;
     onCopyIdClick: () => void;
+    /** The board is still showing a beaten enemy, so nothing can be played. */
+    boardHeld: boolean;
     onSoloJesterClick: () => void;
     /** Only the room's host may start a new deal; the server enforces this
      *  independently, so this just keeps the button honest about what it can
@@ -65,7 +68,7 @@ const SOLO_JESTER_SLOTS = 2;
 
 const HUD: React.FC<HUDProps> = ({ 
     dailyDay, myPlayerId, gameState, roster, isSpectator, copySuccess, activeEffects, reconnecting, currentTierEnemies, muted, isHost, unreadChat, logOpen, chatOpen, canUndo, onUndoClick,
-    onMenuClick, onToggleMute, onLogClick, onRulesClick, onChatClick, onCopyIdClick, onSoloJesterClick, onNewGameClick, onRename,
+    onMenuClick, onToggleMute, onLogClick, onRulesClick, onChatClick, onCopyIdClick, boardHeld, onSoloJesterClick, onNewGameClick, onRename,
     turnNotify, notifyPermission, onToggleTurnNotify, soundBlocked, onEnableSound, homeScreenTip, onCloseHomeScreenTip,
 }) => {
     const isSolo = gameState.players.length === 1;
@@ -239,7 +242,7 @@ const HUD: React.FC<HUDProps> = ({
                             <button
                                 key={i}
                                 // A spent Jester looked disabled but was still clickable.
-                                disabled={!isMyTurn || !available}
+                                disabled={!isMyTurn || !available || boardHeld}
                                 onClick={onSoloJesterClick}
                                 aria-label={available ? 'Discard your hand and refill' : 'Jester already used'}
                                 className={`w-6 h-8 sm:w-7 sm:h-9 rounded border flex items-center justify-center t-body transition-all ${available ? `border-purple-500 bg-purple-900/40 shadow-lg ${mustRefreshSolo ? 'animate-bounce border-purple-400' : ''}` : 'border-slate-800 bg-slate-900 opacity-20 grayscale cursor-not-allowed'}`}

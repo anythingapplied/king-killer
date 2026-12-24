@@ -80,6 +80,12 @@ so `build` accepts any version from `PLAY_RULES_SINCE` up. A daily challenge
 keeps the version it was first drawn under (`daily_seeds.rules_version`) and is
 dealt with `GameState::new_with_seed_under`, so a deal never changes mid-day.
 
+**The board can be behind the server.** After a kill the page stays on the
+beaten enemy for about two seconds (`frontend/src/defeatHold.ts`), while the
+server has moved on. Cards are sent by their place in the hand, so no move may
+be sent in that time: a new action is blocked during the hold unless it is
+added to `allowedDuringHold`.
+
 **Undo restores a snapshot; it doesn't reverse the move.** `Room::undo` keeps
 the whole `GameState` from before each move that revealed nothing (RNG
 included, so a replayed Hearts heal shuffles the same way). A move that puts

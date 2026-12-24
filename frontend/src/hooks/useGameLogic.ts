@@ -3,6 +3,8 @@
  * local table and every action the page can send.
  *
  * Changes:
+ * - 2026-12-23: No moves while the board holds a defeat, and states that
+ *   arrive meanwhile no longer restart the hold (`defeatHold.ts`).
  * - 2026-12-07: `createGame(n, daily)` and `dailyDay`, for the daily challenge.
  * - 2026-12-07: `replaySeed`, the finished deal's seed for its replay.
  */
@@ -19,7 +21,8 @@ import {
 } from '../turnNotify';
 import { newestSeen, unreadCount } from '../chatUnread';
 import { isWatching } from '../seatState';
-import { arrivedByUndo, undoneBy } from '../undo';
+import { undoneBy } from '../undo';
+import { allowedDuringHold, boardUpdate } from '../defeatHold';
 import { apiFetch, apiPostJson, readApiErrorMessage, unreachableMessage } from '../api';
 
 const BASE_TITLE = 'King Killer';
@@ -109,6 +112,9 @@ export const useGameLogic = () => {
   const [activeEffects, setActiveEffects] = useState<CombatEffect[]>([]);
   const [defeatFlight, setDefeatFlight] = useState<DefeatFlight | null>(null);
   const [killingBlow, setKillingBlow] = useState<KillingBlow | null>(null);
+  // Set while the board stays on a beaten enemy (defeatHold.ts): it no longer
+  // matches the server, so nothing on it may be played.
+  const [boardHeld, setBoardHeld] = useState(false);
   const ws = useRef<WebSocket | null>(null);
   const gameConnectedRef = useRef(false);
   const intentionalCloseRef = useRef(false);
@@ -180,7 +186,11 @@ export const useGameLogic = () => {
   // a captured value would be stale by the time a frame arrives.
   const localStateRef = useRef<GameState | null>(null);
   const serverStateRef = useRef<GameState | null>(null);
-  // Timers for an in-progress defeat transition, so a newer state can cancel it.
+  // The defeat being held, by its flight id; null when the board is current.
+  // A ref beside `boardHeld` for the same reason as the two above.
+  const heldDefeatRef = useRef<number | null>(null);
+  // Timers for an in-progress defeat transition, so whatever ends it early can
+  // cancel them.
   const transitionTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const clearTransitionTimers = useCallback(() => {
@@ -188,14 +198,21 @@ export const useGameLogic = () => {
     transitionTimersRef.current = [];
   }, []);
 
-  /** Single place that advances the board, keeping state and ref in step. */
+  /**
+   * Single place that advances the board, keeping state and ref in step. The
+   * board is current again, so any hold is over: its timers, preview and
+   * flight go with it (flight landed, final king committed, new deal, undo,
+   * exit).
+   */
   const commitLocalState = useCallback((gs: GameState | null) => {
+    clearTransitionTimers();
     localStateRef.current = gs;
     setLocalGameState(gs);
-    // The preview belongs to the held, pre-defeat board; once the board moves
-    // on (flight landed, final king committed, new deal, exit) it is stale.
+    heldDefeatRef.current = null;
+    setBoardHeld(false);
     setKillingBlow(null);
-  }, []);
+    setDefeatFlight(null);
+  }, [clearTransitionTimers]);
 
   useEffect(() => () => {
     effectTimersRef.current.forEach(clearTimeout);
@@ -292,12 +309,14 @@ export const useGameLogic = () => {
     };
   }, [isMyTurn]);
 
-  // Commit the server state that a defeat's in-flight card just landed at.
-  const finishDefeatFlight = useCallback((flightId?: number) => {
-    setDefeatFlight(f => (flightId !== undefined && f?.id !== flightId ? f : null));
+  // Ends the hold on a defeat, on the newest server state: others may have
+  // chatted or played since the kill. The overlay and the safety timer both
+  // report the landing, so only the first one for this defeat counts.
+  const finishDefeatFlight = useCallback((defeatId: number) => {
     const server = serverStateRef.current;
-    if (server) commitLocalState(server);
-    if (server?.status !== 'InProgress') setShowGameOver(true);
+    if (heldDefeatRef.current !== defeatId || !server) return;
+    commitLocalState(server);
+    if (server.status !== 'InProgress') setShowGameOver(true);
   }, [commitLocalState]);
 
   /**
@@ -314,20 +333,20 @@ export const useGameLogic = () => {
    * be stale.
    */
   const applyServerState = useCallback((next: GameState) => {
-    // A newer state supersedes any transition still in flight.
-    clearTransitionTimers();
     const prev = localStateRef.current;
+    const update = boardUpdate(prev, next, heldDefeatRef.current !== null);
+    // The hold runs on; `finishDefeatFlight` shows the newest state.
+    if (update === 'wait') return;
     if (prev) {
-        if (next.seed !== prev.seed) {
+        if (update === 'new-deal') {
             // A brand-new deal replaced this game (New Game / Play Again):
             // snap to the fresh board instead of animating a defeat flight.
             commitLocalState(next);
-            setDefeatFlight(null);
             setSelectedIndices([]);
             if (next.status !== 'InProgress') setShowGameOver(true);
             return;
         }
-        if (arrivedByUndo(prev, next)) {
+        if (update === 'undo') {
             // Taking a move back isn't combat: health going back up, cards
             // returning to a hand or a shrinking Tavern must not play as a
             // heal or a draw. Just show the board as it was, and say why.
@@ -345,8 +364,7 @@ export const useGameLogic = () => {
         }
         const effects: CombatEffect[] = [];
         const nextEffectId = () => ++effectIdRef.current;
-        const enemyChanged = prev.active_enemy && next.active_enemy && prev.active_enemy.card.id !== next.active_enemy.card.id;
-        if (enemyChanged && prev.active_enemy) {
+        if (update === 'hold' && prev.active_enemy) {
             // An enemy was just defeated (a new one appeared). Show the killing blow
             // over the old enemy's health before it flies away.
             const blow = calculateBlowDamage(next.last_played ?? [], prev.active_enemy);
@@ -376,34 +394,32 @@ export const useGameLogic = () => {
         }
     }
     
-    const isDefeat = prev?.active_enemy && !next.active_enemy;
-    const isEnemySwap = prev?.active_enemy && next.active_enemy && prev.active_enemy.card.id !== next.active_enemy.card.id;
+    if (prev?.active_enemy && (update === 'hold' || update === 'hold-final')) {
+        const defeatId = ++effectIdRef.current;
+        heldDefeatRef.current = defeatId;
+        setBoardHeld(true);
+        // Picked from the hand as it was before the kill.
+        setSelectedIndices([]);
+        if (next.last_played && next.last_played.length > 0) {
+            // `prev` is the board the killing play was made on, so its current
+            // player is the one who made it - `next` has already moved the turn on.
+            setKillingBlow({ cards: next.last_played, player: prev.current_player_index });
+        }
 
-    if ((isDefeat || isEnemySwap) && next.last_played && next.last_played.length > 0) {
-        // `prev` is the board the killing play was made on, so its current
-        // player is the one who made it - `next` has already moved the turn on.
-        setKillingBlow({ cards: next.last_played, player: prev!.current_player_index });
-    }
+        if (update === 'hold-final') {
+            // Win over the final king: no next enemy, so there is nothing to fly to.
+            transitionTimersRef.current.push(setTimeout(() => finishDefeatFlight(defeatId), DEFEAT_BLOW_MS));
+            return;
+        }
 
-    if (isDefeat) {
-        // Win over the final king: no next enemy, so there is nothing to fly to.
-        const timer = setTimeout(() => {
-            commitLocalState(next);
-            if (next.status !== 'InProgress') setShowGameOver(true);
-        }, DEFEAT_BLOW_MS);
-        transitionTimersRef.current.push(timer);
-        return;
-    }
-
-    if (isEnemySwap) {
         // A defeat: hold the killing blow briefly, then let the defeated card
         // (rendered as a full-screen overlay in App) fly from the enemy's rect
         // to the destination pile's rect. The local state swap waits for the
         // card to land, so the board keeps showing the old (defeated) enemy
         // until the flight commits.
         const flight: DefeatFlight = {
-            id: Date.now(),
-            card: prev!.active_enemy!.card,
+            id: defeatId,
+            card: prev.active_enemy.card,
             dest: next.last_enemy_fate === 'Tavern' ? 'tavern' : 'discard',
             flying: false,
         };
@@ -425,14 +441,14 @@ export const useGameLogic = () => {
         }, DEFEAT_BLOW_MS);
         // Safety net: land the card even if the overlay's animation never
         // reports completion (e.g. element re-mounted mid-flight).
-        const safetyTimer = setTimeout(() => finishDefeatFlight(flight.id), DEFEAT_BLOW_MS + DEFEAT_FLIGHT_MS + 250);
+        const safetyTimer = setTimeout(() => finishDefeatFlight(defeatId), DEFEAT_BLOW_MS + DEFEAT_FLIGHT_MS + 250);
         transitionTimersRef.current.push(swapTimer, safetyTimer);
         return;
     }
 
     commitLocalState(next);
     if (next.status !== 'InProgress') setShowGameOver(true);
-  }, [clearTransitionTimers, commitLocalState, finishDefeatFlight]);
+  }, [commitLocalState, finishDefeatFlight]);
 
 
   // connectWebSocket and scheduleReconnect call each other. Routing the back
@@ -791,6 +807,8 @@ export const useGameLogic = () => {
   const KEEPS_SELECTION: GameAction['type'][] = ['SendChat', 'SetName'];
 
   const sendAction = (action: GameAction) => {
+    // The buttons are off during a hold; this catches any other way in.
+    if (heldDefeatRef.current !== null && !allowedDuringHold(action.type)) return;
     if (ws.current?.readyState === WebSocket.OPEN) {
       ws.current.send(JSON.stringify(action));
     } else {
@@ -849,7 +867,7 @@ export const useGameLogic = () => {
   };
 
   const toggleCard = (originalIndex: number) => {
-    if (!localGameState || myPlayerId === null) return;
+    if (!localGameState || myPlayerId === null || boardHeld) return;
     if (localGameState.phase === 'AwaitingNextPlayer') return;
     const card = localGameState.players[myPlayerId].hand[originalIndex];
     if (!card) return;
@@ -884,14 +902,12 @@ export const useGameLogic = () => {
       ws.current = null;
     }
     clearUrlGameId(push);
-    clearTransitionTimers();
     // The token deliberately survives leaving: it is what lets you come back to
     // the same seat. Dropping it would force a fresh join, and the old member
     // still holds your seat, so you would return as a spectator.
     serverStateRef.current = null;
     commitLocalState(null);
     setGameId(null); setRoster([]); setMyPlayerId(null); setSelectedIndices([]);
-    setDefeatFlight(null);
     setReconnecting(false);
     // Without this the next room shows the previous room's conversation until
     // its first snapshot lands, and the seen-marker carries over with it.
@@ -919,7 +935,7 @@ export const useGameLogic = () => {
 
   return {
     gameId, myPlayerId, roster, localGameState, selectedIndices, copySuccess, showGameOver, setShowGameOver, activeEffects,
-    defeatFlight, finishDefeatFlight, killingBlow, reconnecting, seatedPlayer, canYield, muted, toggleMute, isHost,
+    defeatFlight, finishDefeatFlight, killingBlow, boardHeld, reconnecting, seatedPlayer, canYield, muted, toggleMute, isHost,
     turnNotify, notifyPermission, toggleTurnNotify,
     // Only worth saying where a chime could ever ring for this player.
     soundBlocked: !audioReady && !muted && !isSolo && !isSpectator && myPlayerId !== null,
@@ -929,7 +945,7 @@ export const useGameLogic = () => {
     chat, sendChat, actionError, dismissActionError,
     // The server is the judge (it refuses anyone else); this only decides
     // whether to show the button.
-    canUndo: undoSeat !== null && undoSeat === myPlayerId && !isSpectator,
+    canUndo: undoSeat !== null && undoSeat === myPlayerId && !isSpectator && !boardHeld,
     undoLastMove: () => sendAction({ type: 'Undo' }),
     replaySeed, dailyDay,
     undoNotice,
