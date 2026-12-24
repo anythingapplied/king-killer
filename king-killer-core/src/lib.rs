@@ -35,6 +35,11 @@
 //!   after the deal is unchanged, which replays rely on.
 //! * 2026-12-14: The docs on bumping versions now cover `PLAY_RULES_SINCE`
 //!   too (review of #38).
+//! * 2026-12-23: Added `bot` (a fair computer player) and `review` (the best
+//!   and worst move of a finished game). The rules are unchanged.
+
+pub mod bot;
+pub mod review;
 
 use serde::{Deserialize, Serialize};
 

@@ -18,6 +18,11 @@ with every pull request.
 
 ## Done
 
+- [x] **The play of the game** (2026-12-23). A finished game shows its best
+      and worst move, with the table's chance of winning after each and the
+      better option: on the game-over card and in the replay, so past games
+      get one too. A bot in the rules engine judges them, using only what the
+      player could see.
 - [x] **Review fixes for the solo Diamond rule** (2026-12-14). The version
       docs and a reminder test now cover `PLAY_RULES_SINCE`; a daily deal
       with a rules version this build can't deal is a clean error, not a

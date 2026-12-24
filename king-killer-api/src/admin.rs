@@ -7,7 +7,8 @@
 //! ```
 //!
 //! Removes the room (`games`, with its chat, members and push subscriptions),
-//! its action history (`game_history`), and the player profiles only this room
+//! its action history (`game_history`) and game reviews (`game_reviews`), and
+//! the player profiles only this room
 //! knew about: linked from no other room, with no recorded result and no other
 //! device. A finished game's result stays on the leaderboard - results outlive
 //! rooms. Safe to run twice: a second run finds nothing.
@@ -19,6 +20,7 @@
 //! # Changes
 //!
 //! * 2026-12-05: Created, to clear the room the 2026-12-04 deploy check left.
+//! * 2026-12-23: Also removes the room's game reviews.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -78,6 +80,7 @@ pub async fn delete_room(db: &SqlitePool, rooms: &HashMap<String, Room>, id: &st
     if apply {
         let mut tx = db.begin().await?;
         sqlx::query("DELETE FROM game_history WHERE game_id = ?1").bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM game_reviews WHERE game_id = ?1").bind(id).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM games WHERE id = ?1").bind(id).execute(&mut *tx).await?;
         for player in &removal.profiles {
             sqlx::query("DELETE FROM link_codes WHERE player_id = ?1").bind(player).execute(&mut *tx).await?;
@@ -128,6 +131,7 @@ mod tests {
         let db = db().await;
         exec(&db, "INSERT INTO games (id, state_json) VALUES ('TEST01', '{}'), ('KEEP01', '{}')").await;
         exec(&db, "INSERT INTO game_history (game_id, action_type, action_json, seed, version) VALUES ('TEST01', 'new_game', '{}', 1, 4), ('KEEP01', 'new_game', '{}', 1, 4)").await;
+        exec(&db, "INSERT INTO game_reviews (game_id, seed, method, review_json) VALUES ('TEST01', 1, 1, '{}'), ('KEEP01', 1, 1, '{}')").await;
         // 1, 2: only the test room. 3: also in KEEP01. 4: has a result.
         exec(&db, "INSERT INTO players (id, secret_hash, name) VALUES (1, 'a', 'A'), (2, 'b', 'B'), (3, 'c', 'C'), (4, 'd', 'D')").await;
         exec(&db, "INSERT INTO game_results (id, game_id, seed, player_count, won) VALUES (9, 'OLD', 1, 1, 1)").await;
@@ -154,6 +158,7 @@ mod tests {
         delete_room(&db, &rooms, "TEST01", true).await.unwrap();
         assert_eq!(count(&db, "SELECT COUNT(*) FROM games WHERE id = 'TEST01'").await, 0);
         assert_eq!(count(&db, "SELECT COUNT(*) FROM game_history").await, 1, "the other room's history stays");
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM game_reviews").await, 1, "so does its review");
         assert_eq!(count(&db, "SELECT COUNT(*) FROM players").await, 2, "3 (another room) and 4 (a result) stay");
         let again = delete_room(&db, &rooms, "TEST01", true).await.unwrap();
         assert!(!again.found, "a second run finds nothing");

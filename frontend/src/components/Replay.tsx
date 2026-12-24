@@ -7,6 +7,8 @@
  * Play runs it on its own.
  *
  * Changes:
+ * - 2026-12-23: Shows the play of the game and the worst move, and can open on
+ *   a given move.
  * - 2026-12-07: Created.
  */
 import React, { useEffect, useState } from 'react';
@@ -14,10 +16,14 @@ import Modal from './Modal';
 import Card from '../Card';
 import { clampStep, fetchReplay, type ReplayFrame } from '../replay';
 import { LOG_STYLES, logName } from '../logStyles';
+import { useReview } from '../hooks/useReview';
+import { ReviewPanel, VerdictCard } from './ReviewPanel';
 
 interface ReplayProps {
     gameId: string;
     seed: string;
+    /** The move to open on; the deal if left out. */
+    startAt?: number;
     onClose: () => void;
 }
 
@@ -46,16 +52,20 @@ const ControlButton: React.FC<{ label: string; title: string; onClick: () => voi
     </button>
 );
 
-const Replay: React.FC<ReplayProps> = ({ gameId, seed, onClose }) => {
+const Replay: React.FC<ReplayProps> = ({ gameId, seed, startAt = 0, onClose }) => {
     const [load, setLoad] = useState<Load>({ state: 'loading' });
-    const [step, setStep] = useState(0);
+    const [step, setStep] = useState(startAt);
+    const review = useReview(gameId, seed);
     const [playing, setPlaying] = useState(false);
     const count = load.state === 'ready' ? load.frames.length : 0;
 
     useEffect(() => {
         const controller = new AbortController();
         fetchReplay(gameId, seed, controller.signal)
-            .then(frames => setLoad({ state: 'ready', frames }))
+            .then(frames => {
+                setStep(s => clampStep(s, frames.length));
+                setLoad({ state: 'ready', frames });
+            })
             .catch((error: unknown) => {
                 if (controller.signal.aborted) return;
                 setLoad({ state: 'error', message: error instanceof Error ? error.message : 'Could not load the replay.' });
@@ -99,6 +109,7 @@ const Replay: React.FC<ReplayProps> = ({ gameId, seed, onClose }) => {
     const enemy = game.active_enemy;
     const ended = statusText(frame);
     const entries = game.game_log ?? [];
+    const { best, worst } = review.state === 'ready' ? review.review : { best: null, worst: null };
 
     return (
         <Modal
@@ -138,6 +149,11 @@ const Replay: React.FC<ReplayProps> = ({ gameId, seed, onClose }) => {
             <p className="t-micro text-slate-400 uppercase tracking-widest text-center" data-testid="replay-step">
                 {step === 0 ? 'The deal' : `Move ${step} of ${count - 1}`}
             </p>
+
+            {/* The whole review with the deal, then each move's verdict when it comes up. */}
+            {step === 0 && <ReviewPanel load={review} players={game.players} onWatch={go} />}
+            {best && step === best.step && <VerdictCard kind="best" move={best} players={game.players} />}
+            {worst && step === worst.step && <VerdictCard kind="worst" move={worst} players={game.players} />}
 
             <div className="flex flex-col gap-1 min-h-[2.5rem]" data-testid="replay-events">
                 {entries.map((entry, i) => {

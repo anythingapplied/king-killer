@@ -93,6 +93,9 @@
 //!   this build doesn't, so an older image can be rolled back to; a daily
 //!   deal this build can't deal answers with an error; `test_support` for
 //!   tests. Review of #38.
+//! * 2026-12-23: Game reviews (`review`): `GET /api/game/{id}/review/{seed}`
+//!   answers with a finished game's best and worst move, made in the
+//!   background the first time it is asked for.
 
 mod admin;
 mod backfill;
@@ -102,6 +105,7 @@ mod profiles;
 mod push;
 mod replay;
 mod retention;
+mod review;
 #[cfg(test)]
 mod test_support;
 
@@ -136,6 +140,8 @@ struct AppState {
     push: Option<Arc<push::Vapid>>,
     /// Rate limits on the endpoints that need no seat. See `limits.rs`.
     limits: Arc<limits::Limits>,
+    /// Reviews of finished games being made now. See `review.rs`.
+    reviews: Arc<review::Reviews>,
 }
 
 /// A person attached to a room. Seats below the current game's player count
@@ -1055,6 +1061,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/game/{id}/join", post(join_game_route))
         .route("/api/game/{id}/push", post(set_push_subscription))
         .route("/api/game/{id}/replay/{seed}", get(get_replay))
+        .route("/api/game/{id}/review/{seed}", get(get_review))
         .route("/api/push/key", get(push_key))
         .route("/api/leaderboard", get(get_leaderboard))
         .route("/api/daily", get(get_daily))
@@ -1349,27 +1356,70 @@ async fn get_replay(
     State(state): State<AppState>,
     Path((id, seed)): Path<(String, String)>,
 ) -> Result<Json<Vec<replay::Frame>>, ApiErrorResponse> {
+    touch(&state.last_activity);
+    let (id, seed) = open_deal(&state, &id, &seed).await?;
+    finished_frames(&state, &id, seed).await.map(Json)
+}
+
+/// The best and worst move of a finished deal (`review.rs`): `200` once it is
+/// ready, `202` while it is being made - the page asks again. Open to the same
+/// people as the replay, under the same rules.
+async fn get_review(
+    State(state): State<AppState>,
+    Path((id, seed)): Path<(String, String)>,
+) -> Result<(axum::http::StatusCode, Json<review::ReviewResponse>), ApiErrorResponse> {
     use axum::http::StatusCode;
     touch(&state.last_activity);
+    let (id, seed) = open_deal(&state, &id, &seed).await?;
+    let unavailable = || api_error(StatusCode::INTERNAL_SERVER_ERROR, "This game's review is unavailable right now");
+    let stored = review::stored(&state.db, &id, seed).await.map_err(|error| {
+        tracing::error!(room_id = %id, "could not read a review: {error}");
+        unavailable()
+    })?;
+    if let Some(review) = stored {
+        return Ok((StatusCode::OK, Json(review::ReviewResponse::Ready(Box::new(review)))));
+    }
+    match state.reviews.job(&id, seed) {
+        Some(review::Job::Failed) => return Err(unavailable()),
+        Some(review::Job::Working) => {}
+        None => {
+            let frames = finished_frames(&state, &id, seed).await?;
+            if !state.reviews.start(state.db.clone(), id, seed, frames) {
+                return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "Too many games are being reviewed - please try again in a minute"));
+            }
+        }
+    }
+    Ok((StatusCode::ACCEPTED, Json(review::ReviewResponse::Working)))
+}
+
+/// Reads the room and deal from a replay or review address, refusing one of
+/// today's challenge deals: they stay secret until tomorrow.
+async fn open_deal(state: &AppState, id: &str, seed: &str) -> Result<(String, u64), ApiErrorResponse> {
+    use axum::http::StatusCode;
     // Seeds are u64; they travel as text so JavaScript can't round them.
     let seed: u64 = seed.parse().map_err(|_| api_error(StatusCode::BAD_REQUEST, "That isn't a game number"))?;
-    let internal = |error: sqlx::Error| {
-        tracing::error!(room_id = %id, "could not load a replay: {error}");
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Replays are unavailable right now")
-    };
-    if daily::hidden_today(&state.db, seed).await.map_err(internal)? {
-        return Err(api_error(StatusCode::CONFLICT, "Today's challenge replays open tomorrow"));
+    match daily::hidden_today(&state.db, seed).await {
+        Ok(false) => Ok((id.to_uppercase(), seed)),
+        Ok(true) => Err(api_error(StatusCode::CONFLICT, "Today's challenge replays open tomorrow")),
+        Err(error) => Err(replay_unavailable(id, &error)),
     }
-    match replay::load(&state.db, &id.to_uppercase(), seed).await {
-        Ok(replay::Replay::Ready(frames)) => Ok(Json(frames)),
+}
+
+/// A finished deal's replay, or why there is none to show.
+async fn finished_frames(state: &AppState, id: &str, seed: u64) -> Result<Vec<replay::Frame>, ApiErrorResponse> {
+    use axum::http::StatusCode;
+    match replay::load(&state.db, id, seed).await {
+        Ok(replay::Replay::Ready(frames)) => Ok(frames),
         Ok(replay::Replay::NotFinished) => Err(api_error(StatusCode::CONFLICT, "The replay opens once this game is over")),
         Ok(replay::Replay::OldRules) => Err(api_error(StatusCode::GONE, "This game was played under older rules and can't be replayed")),
         Ok(replay::Replay::NotRecorded) => Err(api_error(StatusCode::NOT_FOUND, "No replay was recorded for this game")),
-        Err(error) => {
-            tracing::error!(room_id = %id, "could not load a replay: {error}");
-            Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, "Replays are unavailable right now"))
-        }
+        Err(error) => Err(replay_unavailable(id, &error)),
     }
+}
+
+fn replay_unavailable(id: &str, error: &sqlx::Error) -> ApiErrorResponse {
+    tracing::error!(room_id = %id, "could not load a replay: {error}");
+    api_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Replays are unavailable right now")
 }
 
 #[derive(Serialize)]
@@ -1482,6 +1532,7 @@ async fn main() {
         db: pool,
         push: push::Vapid::from_env().map(Arc::new),
         limits: Arc::new(limits::Limits::default()),
+        reviews: Arc::new(review::Reviews::default()),
     };
     if state.push.is_none() {
         tracing::info!("VAPID keys not configured; turn push notifications are off");
@@ -2640,6 +2691,7 @@ mod tests {
             db,
             push: None,
             limits: Arc::new(limits::Limits::default()),
+            reviews: Arc::new(review::Reviews::default()),
         }
     }
 
@@ -4881,6 +4933,62 @@ mod tests {
         assert_eq!(body["day"], daily::today());
         assert_eq!(body["boards"].as_array().unwrap().len(), 4);
         assert!(body["mine"].is_null(), "no profile, nothing of mine");
+    }
+
+    /// Records a room's finished (or, without its last row, unfinished) game.
+    async fn record_game(state: &AppState, room: &str, seed: u64, rows: &[(String, String, i64)]) {
+        sqlx::query("INSERT INTO games (id, state_json) VALUES (?1, '{}')").bind(room).execute(&state.db).await.unwrap();
+        for (kind, json, version) in rows {
+            sqlx::query("INSERT INTO game_history (game_id, action_type, action_json, seed, version) VALUES (?1, ?2, ?3, ?4, ?5)")
+                .bind(room).bind(kind).bind(json).bind(seed as i64).bind(version).execute(&state.db).await.unwrap();
+        }
+    }
+
+    async fn ask_for_review(state: &AppState, room: &str, seed: &str) -> (StatusCode, serde_json::Value) {
+        http(state, Request::get(format!("/api/game/{room}/review/{seed}")).body(Body::empty()).unwrap()).await
+    }
+
+    #[tokio::test]
+    async fn http_a_finished_game_is_reviewed_in_the_background() {
+        let state = test_state().await;
+        record_game(&state, "DONE01", 3, &test_support::careless_game(2, 3)).await;
+        let (status, body) = ask_for_review(&state, "done01", "3").await;
+        assert_eq!((status, body), (StatusCode::ACCEPTED, serde_json::json!({ "status": "working" })));
+
+        let mut answer = (StatusCode::ACCEPTED, serde_json::Value::Null);
+        for _ in 0..600 {
+            answer = ask_for_review(&state, "DONE01", "3").await;
+            if answer.0 != StatusCode::ACCEPTED {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let (status, body) = answer;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "ready");
+        let worst = &body["worst"];
+        assert!(worst["step"].as_u64().unwrap() > 0 && worst["player"].as_u64().unwrap() < 2, "{worst}");
+        assert!(worst["made"]["chance"].as_u64().unwrap() < worst["other"]["chance"].as_u64().unwrap(), "{worst}");
+        assert!(worst["made"]["kind"].is_string());
+        let text = body.to_string();
+        assert!(!text.contains("Renamed"), "a review holds seats, never names");
+    }
+
+    #[tokio::test]
+    async fn http_only_finished_recorded_games_get_a_review() {
+        let state = test_state().await;
+        let rows = test_support::careless_game(1, 3);
+        record_game(&state, "PLAY01", 3, &rows[..rows.len() - 1]).await;
+        assert_eq!(ask_for_review(&state, "PLAY01", "3").await.0, StatusCode::CONFLICT, "still being played");
+        assert_eq!(ask_for_review(&state, "PLAY01", "4").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(ask_for_review(&state, "PLAY01", "x").await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(state.reviews.job("PLAY01", 3), None, "nothing was started");
+
+        // Today's challenge would give away the deal, finished or not.
+        let deal = daily::seed_for(&state.db, &daily::today(), 1).await.unwrap();
+        record_game(&state, "DAILY1", deal.seed, &rows).await;
+        assert_eq!(ask_for_review(&state, "DAILY1", &deal.seed.to_string()).await.0, StatusCode::CONFLICT);
+        assert_eq!(state.reviews.job("DAILY1", deal.seed), None);
     }
 
     #[tokio::test]

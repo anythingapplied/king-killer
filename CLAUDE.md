@@ -18,7 +18,8 @@ record an approved deviation in the affected file's header.
 - **Determinism:** all randomness goes through `GameRng`; any change to the
   rules or the RNG bumps `RULES_VERSION`, and a change to play after the deal
   also raises `PLAY_RULES_SINCE` to match (README, "Things that will bite
-  you").
+  you"). Either, or a change to the bot or its judging, bumps `REVIEW_METHOD`
+  (`king-killer-core/src/review.rs`).
 - **Identity comes from the server:** a person and their seat from the
   `HttpOnly` profile cookie; seat tokens never reach the page. Never trust a
   seat or player sent in a payload, and never store a secret in the browser.
