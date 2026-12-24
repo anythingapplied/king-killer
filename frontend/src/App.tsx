@@ -1,3 +1,4 @@
+import { choices, lab } from './lab';
 /**
  * App.tsx - the main menu and the game screen.
  *
@@ -256,7 +257,21 @@ const App: React.FC = () => {
         // log/chat panels take a column to its right instead of covering it.
         <div className="board-shell bg-slate-950 text-slate-100 flex overflow-hidden font-sans">
         <div className="h-full flex-1 min-w-0 grid grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden max-w-6xl mx-auto">
-            {/* HUD Row */}
+            <div className={lab ? undefined : "contents"}>
+            {lab && <div className="bg-indigo-950 px-2 py-1 text-xs text-white">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <select aria-label="Puzzle" className="rounded bg-indigo-800 p-1 capitalize" value={lab.id}
+                        onChange={e => location.assign('?lab=' + e.target.value)}>
+                        {choices.map(c => <option key={c.id} value={c.id}>{c.rule} #{c.seed}</option>)}
+                    </select>
+                    <button className="underline" onClick={() => location.reload()}>Retry</button>
+                    <button className="underline disabled:opacity-40" disabled={!canUndo} onClick={undoLastMove}>Undo</button>
+                    <span>{lab.text}</span>
+                </div>
+                <div className="mt-1 text-indigo-100">K♥ → K♦ · Worst draw · Tavern (unordered) {localGameState.tavern_deck.length > 3 ? localGameState.tavern_deck.length + ' cards' : localGameState.tavern_deck.map(c =>
+                    (typeof c.rank === 'string' ? c.rank[0] : c.rank.Number) + (c.suit ? {Hearts:'♥', Diamonds:'♦', Spades:'♠', Clubs:'♣'}[c.suit] : '')
+                ).join(' ') || 'empty'}</div>
+            </div>}
             <HUD 
                 gameId={gameId}
                 dailyDay={dailyDay}
@@ -277,7 +292,7 @@ const App: React.FC = () => {
                 onChatClick={() => setShowChat(v => !v)}
                 logOpen={showLog}
                 chatOpen={showChat}
-                canUndo={canUndo}
+                canUndo={!lab && canUndo}
                 onUndoClick={undoLastMove}
                 unreadChat={unreadChat}
                 onCopyIdClick={copyId}
@@ -294,6 +309,7 @@ const App: React.FC = () => {
                 onCloseHomeScreenTip={closeHomeScreenTip}
             />
 
+            </div>
             {/* Arena Row */}
             <Arena 
                 gameState={localGameState}
@@ -429,8 +445,10 @@ const App: React.FC = () => {
                             {replaySeed && gameId && (
                                 <button onClick={() => setReplay({ gameId, seed: replaySeed })} data-testid="replay-open" className="t-label w-full bg-slate-800 hover:bg-slate-700 text-slate-200 font-black py-3 sm:py-4 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border border-slate-600 uppercase tracking-widest mb-3 sm:mb-4">▶ Watch replay</button>
                             )}
+                            {!lab && <>
                             <button onClick={() => setShowLeaderboard(true)} data-testid="leaderboard-open" className="t-label w-full bg-slate-800 hover:bg-slate-700 text-amber-300 font-black py-3 sm:py-4 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border border-slate-600 uppercase tracking-widest mb-3 sm:mb-4">🏆 Leaderboard</button>
                             <button onClick={() => exitToMenu()} className="t-label w-full bg-slate-700 hover:bg-slate-600 text-white font-black py-4 sm:py-6 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl transition-all active:scale-95 border-b-4 border-slate-900 uppercase tracking-widest">Main Menu</button>
+                            </>}
                         </motion.div>
                     </motion.div>
                 )}

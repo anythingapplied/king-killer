@@ -1,3 +1,4 @@
+import { lab, labState } from '../lab';
 /**
  * useGameLogic.ts - the game screen's state: the socket, the room, the
  * local table and every action the page can send.
@@ -451,6 +452,30 @@ export const useGameLogic = () => {
   }, [commitLocalState, finishDefeatFlight]);
 
 
+  const labPath = useRef('');
+  const labPending = useRef(false);
+  const loadLab = useCallback(async (path: string) => {
+    if (labPending.current) return;
+    labPending.current = true;
+    try {
+      const game = await labState(path);
+      labPath.current = path;
+      setGameId('LAB');
+      setRoster([{seat: 0, name: 'You'}]);
+      setMyPlayerId(0);
+      setSelectedIndices([]);
+      setUndoSeat(path ? 0 : null);
+      serverStateRef.current = game;
+      dismissActionError();
+      applyServerState(game);
+    } catch (error) {
+      if (!path) window.alert(String(error));
+      else onActionError('Challenge', (error as Error).message);
+    } finally {
+      labPending.current = false;
+    }
+  }, [applyServerState, dismissActionError, onActionError]);
+
   // connectWebSocket and scheduleReconnect call each other. Routing the back
   // edge through a ref lets scheduleReconnect be declared first, so it is no
   // longer used before it is declared — which previously only worked because
@@ -561,6 +586,7 @@ export const useGameLogic = () => {
   }, [connectWebSocket]);
 
   useEffect(() => {
+    if (lab) return;
     if (gameId) {
       gameConnectedRef.current = false;
       intentionalCloseRef.current = false;
@@ -792,7 +818,8 @@ export const useGameLogic = () => {
     // its first network call returns, never synchronously in this effect,
     // which the compiler can't see through the async function.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (gameParam) void joinGame(gameParam);
+    if (lab) void loadLab('');
+    else if (gameParam) void joinGame(gameParam);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -809,6 +836,16 @@ export const useGameLogic = () => {
   const sendAction = (action: GameAction) => {
     // The buttons are off during a hold; this catches any other way in.
     if (heldDefeatRef.current !== null && !allowedDuringHold(action.type)) return;
+    if (lab) {
+      if (action.type === 'Reset') location.reload();
+      if (action.type === 'Undo') void loadLab(labPath.current.replace(/[pd]\d+\.$/, ''));
+      if (action.type === 'PlayCards' || action.type === 'DiscardCards') {
+        if (localGameState !== serverStateRef.current) return;
+        const step = action.type === 'PlayCards' ? 'p' : 'd';
+        void loadLab(labPath.current + step + [...action.payload.indices].sort().join('') + '.');
+      }
+      return;
+    }
     if (ws.current?.readyState === WebSocket.OPEN) {
       ws.current.send(JSON.stringify(action));
     } else {

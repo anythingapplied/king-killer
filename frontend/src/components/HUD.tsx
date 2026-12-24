@@ -1,3 +1,4 @@
+import { lab } from '../lab';
 /**
  * HUD.tsx - the bar above the board: room, enemy, decks, players and the
  * buttons for the log, chat, rules and the rest.
@@ -116,7 +117,7 @@ const HUD: React.FC<HUDProps> = ({
         <div data-testid="hud" className="z-[100] bg-slate-800/90 p-1.5 sm:p-2 rounded-xl shadow-2xl border border-slate-700/50 backdrop-blur-md relative max-w-2xl mx-auto w-full flex-shrink-0">
             <div className="flex justify-between items-center gap-1 px-1 mb-1">
                 <div className="flex gap-1 flex-shrink-0">
-                    <button onClick={onMenuClick} title="Leave this room and return to the main menu" className="t-micro bg-slate-700 font-black px-2 sm:px-3 py-1 rounded-full border border-slate-600 shadow uppercase hover:bg-slate-600">Exit</button>
+                    {!lab && <button onClick={onMenuClick} title="Leave this room and return to the main menu" className="t-micro bg-slate-700 font-black px-2 sm:px-3 py-1 rounded-full border border-slate-600 shadow uppercase hover:bg-slate-600">Exit</button>}
                     {isHost && (
                         <button onClick={onNewGameClick} className="t-micro bg-amber-700 font-black px-2 sm:px-3 py-1 rounded-full border border-amber-600 shadow uppercase hover:bg-amber-600" title="Start a new game in this room">New</button>
                     )}
@@ -124,14 +125,14 @@ const HUD: React.FC<HUDProps> = ({
                         open while you play, so these toggle, and show when on. */}
                     <button onClick={onLogClick} title={logOpen ? 'Hide the game log' : 'Show the game log'} aria-label="Game log" aria-pressed={logOpen} data-testid="log-toggle" className={`t-micro font-black px-2 py-1 rounded-full border shadow leading-none ${logOpen ? 'bg-blue-700 border-blue-500 hover:bg-blue-600' : 'bg-slate-700 border-slate-600 hover:bg-slate-600'}`}>📜</button>
                     <button onClick={onRulesClick} title="How to play" aria-label="How to play" data-testid="rules-toggle" className="t-micro font-black px-2 py-1 rounded-full border shadow leading-none bg-slate-700 border-slate-600 hover:bg-slate-600">?</button>
-                    <button onClick={onChatClick} title={chatOpen ? 'Hide chat' : 'Open chat'} aria-label={unreadChat > 0 ? `Chat, ${unreadChat} unread` : 'Chat'} aria-pressed={chatOpen} data-testid="chat-toggle" className={`t-micro font-black px-2 py-1 rounded-full border shadow leading-none relative ${chatOpen ? 'bg-blue-700 border-blue-500 hover:bg-blue-600' : 'bg-slate-700 border-slate-600 hover:bg-slate-600'}`}>
+                    {!lab && <button onClick={onChatClick} title={chatOpen ? 'Hide chat' : 'Open chat'} aria-label={unreadChat > 0 ? `Chat, ${unreadChat} unread` : 'Chat'} aria-pressed={chatOpen} data-testid="chat-toggle" className={`t-micro font-black px-2 py-1 rounded-full border shadow leading-none relative ${chatOpen ? 'bg-blue-700 border-blue-500 hover:bg-blue-600' : 'bg-slate-700 border-slate-600 hover:bg-slate-600'}`}>
                         💬
                         {unreadChat > 0 && (
                             <span className="absolute -top-1 -right-1 bg-blue-500 text-white rounded-full min-w-4 h-4 px-1 flex items-center justify-center t-micro font-black border border-slate-900">
                                 {unreadChat > 9 ? '9+' : unreadChat}
                             </span>
                         )}
-                    </button>
+                    </button>}
                     {/* Only while the server says this player's last move can be
                         taken back: it revealed nothing, and nobody has acted
                         since. */}
@@ -176,7 +177,7 @@ const HUD: React.FC<HUDProps> = ({
                         </button>
                     )}
                 </div>
-                {editingName ? (
+                {lab ? <span className="text-xs">Local puzzle</span> : editingName ? (
                     <input
                         autoFocus
                         {...NO_AUTOFILL}
@@ -196,9 +197,9 @@ const HUD: React.FC<HUDProps> = ({
                 {dailyDay && (
                     <span data-testid="daily-badge" title="Today's challenge: everyone gets this deal" className="t-micro font-black uppercase px-2 py-1 rounded-full border border-amber-600 bg-amber-900/40 text-amber-200 flex-shrink-0">📅 Daily</span>
                 )}
-                <button onClick={onCopyIdClick} className={`t-micro flex items-center gap-1 px-2 sm:px-3 py-1 rounded-full border font-mono whitespace-nowrap flex-shrink-0 transition-all ${copySuccess ? 'bg-green-900/40 border-green-500 text-green-300' : 'bg-slate-950 border-slate-800'}`}>
+                {!lab && <button onClick={onCopyIdClick} className={`t-micro flex items-center gap-1 px-2 sm:px-3 py-1 rounded-full border font-mono whitespace-nowrap flex-shrink-0 transition-all ${copySuccess ? 'bg-green-900/40 border-green-500 text-green-300' : 'bg-slate-950 border-slate-800'}`}>
                     {copySuccess ? 'Copied!' : `🔗 Share`}
-                </button>
+                </button>}
                 {reconnecting && (
                     <div className="flex items-center gap-1.5 px-2 sm:px-3 py-1 rounded-full border border-amber-500/40 bg-amber-500/10 animate-pulse flex-shrink-0" data-testid="reconnecting-indicator">
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
