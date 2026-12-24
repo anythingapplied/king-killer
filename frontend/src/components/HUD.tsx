@@ -177,7 +177,7 @@ const HUD: React.FC<HUDProps> = ({
                         </button>
                     )}
                 </div>
-                {lab ? <span className="text-xs">Local puzzle</span> : editingName ? (
+                {lab ? <span className="text-xs">Practice puzzle</span> : editingName ? (
                     <input
                         autoFocus
                         {...NO_AUTOFILL}

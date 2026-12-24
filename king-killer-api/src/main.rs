@@ -100,6 +100,7 @@
 mod admin;
 mod backfill;
 mod daily;
+mod lab;
 mod limits;
 mod profiles;
 mod push;
@@ -1065,6 +1066,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/push/key", get(push_key))
         .route("/api/leaderboard", get(get_leaderboard))
         .route("/api/daily", get(get_daily))
+        .route("/api/puzzle", post(lab::play))
         .route("/api/profile/stats", get(get_my_stats))
         .route("/api/profile/link-code", post(create_link_code_route))
         .route("/api/profile/link", post(redeem_link_route))
@@ -4673,6 +4675,20 @@ mod tests {
         .await;
         let csp = res.headers()["content-security-policy"].to_str().unwrap();
         assert!(!csp.contains("evil.com") && !csp.contains("script-src *"), "{csp}");
+    }
+
+    #[tokio::test]
+    async fn puzzle_can_finish_with_database_closed() {
+        let state = test_state().await;
+        state.db.close().await;
+        let req = Request::post("/api/puzzle")
+            .header(APP_HEADER.0, APP_HEADER.1)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"rule":"precision","seed":18,"path":"p1.d4.p4.d23.p2.p1.p1.p0."}"#))
+            .unwrap();
+        let (status, body) = http(&state, req).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["Ok"]["status"], "Won", "{body}");
     }
 
     #[tokio::test]

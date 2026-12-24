@@ -1,3 +1,4 @@
+import { apiPostJson } from './api'
 import type { GameState } from './types'
 
 export const puzzles = [
@@ -9,13 +10,16 @@ export const puzzles = [
 ] as const
 export const choices = puzzles.flatMap(([rule, text, ...seeds]) =>
   seeds.map(seed => ({ id: rule + '-' + seed, text, rule, seed })))
-export const lab = import.meta.env.MODE === 'lab'
+const local = import.meta.env.MODE === 'lab'
+export const lab = local || new URLSearchParams(location.search).has('lab')
   ? choices.find(c => c.id === new URLSearchParams(location.search).get('lab')) ?? choices[0]
   : null
 
 export async function labState(path: string): Promise<GameState> {
-  const response = await fetch('/lab-state?rule=' + lab!.rule + '&seed=' + lab!.seed + '&path=' + path)
-  if (!response.ok) throw Error('Local puzzle engine unavailable')
+  const response = local
+    ? await fetch('/lab-state?rule=' + lab!.rule + '&seed=' + lab!.seed + '&path=' + path)
+    : await apiPostJson('/api/puzzle', { rule: lab!.rule, seed: lab!.seed, path })
+  if (!response.ok) throw Error('Puzzle unavailable. Please try again.')
   const result = await response.json()
   if (result.Err) throw Error(result.Err)
   return result.Ok

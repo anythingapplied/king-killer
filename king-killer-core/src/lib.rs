@@ -39,6 +39,7 @@
 //!   and worst move of a finished game). The rules are unchanged.
 
 pub mod bot;
+pub mod lab;
 pub mod review;
 
 use serde::{Deserialize, Serialize};
