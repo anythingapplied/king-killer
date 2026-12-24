@@ -3,6 +3,7 @@
  *
  * Changes:
  * - 2026-12-23: The play of the game and the worst move on the game-over card.
+ * - 2026-12-23: The hand and buttons are off while a defeat is shown.
  * - 2026-12-07: Daily challenge from the main menu; badge and board in a challenge game.
  * - 2026-12-07: Replays, from the game-over card and My stats.
  * - 2026-12-05: My stats (personal record) from the main menu.
@@ -63,7 +64,7 @@ const DOCK_PANELS = '(min-width: 1280px)';
 const App: React.FC = () => {
     const {
         gameId, myPlayerId, roster, localGameState, selectedIndices, copySuccess, showGameOver, setShowGameOver, activeEffects,
-        defeatFlight, finishDefeatFlight, killingBlow, reconnecting, seatedPlayer, canYield, currentTierEnemies, muted, toggleMute, turnNotify, notifyPermission, toggleTurnNotify, soundBlocked, enableSound, homeScreenTip, closeHomeScreenTip, isSpectator, isHost, chat, sendChat, unreadChat, markChatRead, actionError, dismissActionError, canUndo, undoLastMove, undoNotice,
+        defeatFlight, finishDefeatFlight, killingBlow, boardHeld, reconnecting, seatedPlayer, canYield, currentTierEnemies, muted, toggleMute, turnNotify, notifyPermission, toggleTurnNotify, soundBlocked, enableSound, homeScreenTip, closeHomeScreenTip, isSpectator, isHost, chat, sendChat, unreadChat, markChatRead, actionError, dismissActionError, canUndo, undoLastMove, undoNotice,
         sortedHand, currentDiscardValue, damageNeeded, isMyTurn, isSolo, discardRemaining, isImmuneWarning,
         namePromptFor, joinWithName, cancelNamePrompt,
         replaySeed, dailyDay, createGame, joinGame, sendAction, toggleCard, chooseNextPlayer, copyId, exitToMenu, restartTable, startNewGame, renamePlayer
@@ -280,6 +281,7 @@ const App: React.FC = () => {
                 onUndoClick={undoLastMove}
                 unreadChat={unreadChat}
                 onCopyIdClick={copyId}
+                boardHeld={boardHeld}
                 onSoloJesterClick={() => sendAction({ type: 'UseSoloJester' })}
                 onNewGameClick={() => setShowNewGame(true)}
                 onRename={renamePlayer}
@@ -331,6 +333,7 @@ const App: React.FC = () => {
                             sortedHand={sortedHand}
                             maxHandSize={localGameState.max_hand_size}
                             isMyTurn={isMyTurn}
+                            boardHeld={boardHeld}
                             selectedIndices={selectedIndices}
                             damageNeeded={damageNeeded}
                             currentDiscardValue={currentDiscardValue}
@@ -346,7 +349,7 @@ const App: React.FC = () => {
                         />
 
                         <ActionFooter 
-                            isMyTurn={isMyTurn}
+                            isMyTurn={isMyTurn && !boardHeld}
                             selectedIndicesCount={selectedIndices.length}
                             damageNeeded={damageNeeded}
                             discardRemaining={discardRemaining}

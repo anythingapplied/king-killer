@@ -23,6 +23,11 @@ with every pull request.
       better option: on the game-over card and in the replay, so past games
       get one too. A bot in the rules engine judges them, using only what the
       player could see.
+- [x] **Wrong card right after a kill** (2026-12-23). The page shows a beaten
+      enemy for about two seconds, and the hand on it stayed live: a tap could
+      play a different card against the next enemy, and every update from the
+      table kept the beaten one on screen longer. Moves are now off until the
+      next enemy is up. The turn chime test no longer fails on an unlucky deal.
 - [x] **Review fixes for the solo Diamond rule** (2026-12-14). The version
       docs and a reminder test now cover `PLAY_RULES_SINCE`; a daily deal
       with a rules version this build can't deal is a clean error, not a
