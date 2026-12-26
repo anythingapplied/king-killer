@@ -23,7 +23,7 @@ sha2 = "=0.11.3"
 aes-gcm = "=0.11.1"
 base64 = "=0.23.1"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
-axum-extra = { version = "=0.12.6", features = ["cookie"] }
+axum-extra = { version = "=0.12.7", features = ["cookie"] }
 time = "=0.3.55"
 
 # To give reviews a low priority (review.rs). Already in the tree through tokio.
