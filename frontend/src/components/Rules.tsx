@@ -10,6 +10,7 @@
  * - 2026-12-05: Created.
  * - 2026-12-08: A solo hand always opens with a Diamond.
  * - 2026-12-23: The play of the game and the worst move.
+ * - 2026-12-30: Jester moves are left out of the play of the game and the worst move.
  */
 import React from 'react';
 import Modal from './Modal';
@@ -118,8 +119,9 @@ const Rules: React.FC<RulesProps> = ({ onClose }) => (
             <p>
                 The <b>play of the game</b> is the move that raised the table’s chance of winning the most over the next
                 best option; the <b>worst move</b> gave up the most. A computer player judges them by playing on from
-                each option hundreds of times, using only what that player could see. Press Watch to see the move in the
-                replay.
+                each option hundreds of times, using only what that player could see. Jesters are left out: playing one
+                (or a solo Jester, or picking who goes next after one) is never chosen, and never suggested as the better
+                move. Press Watch to see the move in the replay.
             </p>
         </Section>
     </Modal>

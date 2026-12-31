@@ -18,6 +18,11 @@ with every pull request.
 
 ## Done
 
+- [x] **No Jesters in the play of the game** (2026-12-30). A Jester move
+      (playing one, a solo Jester, or picking who goes next after one) is never
+      the play of the game or the worst move, and never the suggested better
+      move: they are strong enough to win most comparisons. Reviews already
+      made are made again the next time they are opened.
 - [x] **The play of the game** (2026-12-23). A finished game shows its best
       and worst move, with the table's chance of winning after each and the
       better option: on the game-over card and in the replay, so past games
