@@ -2,6 +2,10 @@
 # Cargo.toml and package.json, so nothing moves on its own: Dependabot opens a
 # pull request for each update, and the tests decide whether it merges.
 # Security updates arrive the same way, as soon as an advisory is published.
+#
+# Changes:
+# - 2026-11-27: Created.
+# - 2026-12-30: Skip TypeScript 7 until typescript-eslint can be set up for it.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -19,6 +23,11 @@ updates:
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # typescript-eslint runs on TypeScript 7 only with TypeScript 6 kept
+      # beside it, and has no guide for that yet. Remove this to try again.
+      - dependency-name: typescript
+        versions: [">=7.0.0"]
 
   - package-ecosystem: docker
     directory: /
