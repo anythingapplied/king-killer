@@ -13,8 +13,11 @@ with every pull request.
 
 ### Testing & infra
 
-- [ ] **TypeScript 7** (Dependabot #15) - waits until typescript-eslint
-      supports it; leave the PR open until then.
+- [ ] **TypeScript 7** - typescript-eslint runs on it only with TypeScript 6
+      kept beside it, and has no guide for that yet (their issue 13469).
+      Dependabot skips TypeScript 7 until then (`.github/dependabot.yml`; its
+      PR #50 was closed on 2026-12-30). Once the guide is out, remove the skip
+      and set the two versions up side by side.
 
 ## Done
 
