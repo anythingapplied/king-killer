@@ -88,7 +88,9 @@ chance. It is made in the background on the first request (`202`, then `200`),
 one at a time, and kept in `game_reviews`. **A change to the rules, the bot or
 the judging must bump `REVIEW_METHOD`**, or old reviews stay as they were; the
 bot's settings were tuned to today's rules, and a test fails if it stops
-winning. It hides today's challenge exactly as the replay does.
+winning. Jester moves are left out of the judging (never picked, never
+suggested), as they would win most comparisons. It hides today's challenge
+exactly as the replay does.
 
 **The board can be behind the server.** After a kill the page stays on the
 beaten enemy for about two seconds (`frontend/src/defeatHold.ts`), while the

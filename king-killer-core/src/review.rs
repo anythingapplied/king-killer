@@ -11,6 +11,11 @@
 //!   were at least two others to choose from.
 //! * The worst move fell furthest behind the best option they had.
 //!
+//! Jesters are left out. Playing one, a solo player's Jester and choosing who
+//! goes next after one are strong enough to win most comparisons, so such a
+//! move is never judged, and never offered as the better option. Once a move
+//! is made, the bot still plays Jesters as usual to finish the game.
+//!
 //! Two passes keep it quick: a rough look at every move finds the likely
 //! ones, then only those are measured closely, with fresh deals so that a
 //! lucky first look doesn't count twice. The effort below was set by comparing
@@ -21,13 +26,14 @@
 //! # Changes
 //!
 //! * 2026-12-23: Created, for the play of the game.
+//! * 2026-12-30: Jester moves are left out of the judging (`REVIEW_METHOD` 2).
 
 use crate::bot::{Bot, KnownCards, Move, imagine};
-use crate::{Card, GameRng, GameState};
+use crate::{Card, GameRng, GameState, Rank};
 
 /// Bump whenever this file, or the bot, changes in a way that could change a
 /// review: stored reviews made another way are then made again.
-pub const REVIEW_METHOD: u32 = 1;
+pub const REVIEW_METHOD: u32 = 2;
 
 /// Options weighed for each move: the bot's favourites, plus the move made.
 const OPTIONS: usize = 3;
@@ -116,20 +122,32 @@ pub fn review(start: &GameState, moves: &[Move]) -> Result<Review, String> {
     })
 }
 
-/// Every point in the game where there was more than one thing to do.
+/// Every point in the game where there was more than one thing to do, Jester
+/// moves left out.
 fn decisions(bot: &Bot, start: &GameState, moves: &[Move]) -> Result<Vec<Decision>, String> {
     let mut game = start.clone();
     let mut known = KnownCards::default();
     let mut found = Vec::new();
     for (index, made) in moves.iter().enumerate() {
-        let mut options = vec![made.clone()];
-        options.extend(bot.shortlist(&game, OPTIONS).into_iter().filter(|option| !same_move(option, made)));
-        if options.len() > 1 {
-            found.push(Decision { index, before: game.clone(), known: known.clone(), options });
+        if !uses_jester(made, &made.cards(&game)) {
+            let mut options = vec![made.clone()];
+            // The bot's favourites once Jester moves are set aside; the whole
+            // list is scored anyway, so asking for all of it costs nothing.
+            let favourites = bot.shortlist(&game, usize::MAX).into_iter().filter(|option| !uses_jester(option, &option.cards(&game)));
+            options.extend(favourites.take(OPTIONS).filter(|option| !same_move(option, made)));
+            if options.len() > 1 {
+                found.push(Decision { index, before: game.clone(), known: known.clone(), options });
+            }
         }
         known.apply(&mut game, made).map_err(|error| format!("move {index} doesn't fit this game: {error}"))?;
     }
     Ok(found)
+}
+
+/// Whether a move, using `cards` from the hand, plays or discards a Jester, is
+/// a solo player's Jester, or chooses who goes next after one.
+fn uses_jester(action: &Move, cards: &[Card]) -> bool {
+    matches!(action, Move::SoloJester | Move::NextPlayer(_)) || cards.iter().any(|card| card.rank == Rank::Joker)
 }
 
 /// Whether two moves are the same, whatever order the cards were picked in.
@@ -188,22 +206,46 @@ mod tests {
         (start, moves, game)
     }
 
-    /// Two players against the last enemy, a King of Clubs with 9 health
-    /// left. Seat 0 can finish it with the 9 of Spades; its other cards can't
-    /// pay for the 20 attack that follows anything else.
-    fn last_stand() -> GameState {
-        let mut game = GameState::new_with_seed(3, 2);
+    /// The last enemy, a King of Clubs with 9 health left and 20 attack,
+    /// facing seat 0 holding `hand`.
+    fn against_the_king(players: u32, hand: Vec<Card>) -> GameState {
+        let mut game = GameState::new_with_seed(3, players);
         let mut king = Enemy::new(Card::new(Suit::Clubs, Rank::King, 1));
         king.current_health = 9;
         game.active_enemy = Some(king);
         game.castle_deck.clear();
         game.current_player_index = 0;
-        game.players[0].hand = vec![
+        game.players[0].hand = hand;
+        game
+    }
+
+    /// Two players. Seat 0 can finish the King with the 9 of Spades; its
+    /// other cards can't pay for the attack that follows anything else.
+    fn last_stand() -> GameState {
+        against_the_king(2, vec![
             Card::new(Suit::Hearts, Rank::Number(2), 301),
             Card::new(Suit::Spades, Rank::Number(9), 302),
             Card::new(Suit::Hearts, Rank::Number(3), 303),
-        ];
-        game
+        ])
+    }
+
+    /// Four players. Seat 0 holds a Jester and the 2 of Hearts: the 2 or a
+    /// yield leaves it facing the attack with nothing to pay, while the Jester
+    /// skips the attack and hands the King to someone who can likely finish it.
+    fn jester_stand() -> GameState {
+        against_the_king(4, vec![Card::joker(401), Card::new(Suit::Hearts, Rank::Number(2), 402)])
+    }
+
+    #[test]
+    fn jester_moves_are_never_judged_or_suggested() {
+        let game = jester_stand();
+        // Without the Jester both options lose, so nothing stands out.
+        assert_eq!(review(&game, &[Move::Play(vec![1])]).unwrap(), Review::default(), "the Jester isn't offered as better");
+        assert_eq!(review(&game, &[Move::Yield]).unwrap(), Review::default());
+        // Playing it, and choosing who goes next, aren't judged at all.
+        assert_eq!(review(&game, &[Move::Play(vec![0]), Move::NextPlayer(1)]).unwrap(), Review::default());
+        // Nor is a solo player's Jester.
+        assert_eq!(review(&GameState::new_with_seed(5, 1), &[Move::SoloJester]).unwrap(), Review::default());
     }
 
     #[test]
@@ -272,6 +314,9 @@ mod tests {
             }
             for verdict in first.best.iter().chain(&first.worst) {
                 assert!(verdict.index < moves.len());
+                for outcome in [&verdict.made, &verdict.other] {
+                    assert!(!uses_jester(&outcome.action, &outcome.cards), "a Jester move was judged: {outcome:?}");
+                }
                 assert_eq!(verdict.made.action, moves[verdict.index]);
                 assert!((0.0..=1.0).contains(&verdict.made.chance) && (0.0..=1.0).contains(&verdict.other.chance));
             }
